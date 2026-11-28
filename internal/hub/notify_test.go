@@ -262,7 +262,7 @@ func TestNotifierWatchedAfterAttempt(t *testing.T) {
 // cannot flood ntfy beyond notifySessionBurst within notifySessionGap (X11 3).
 func TestNotifierRateLimit(t *testing.T) {
 	oldBurst, oldGap, oldTick := notifySessionBurst, notifySessionGap, notifyRetryTick
-	notifySessionBurst, notifySessionGap, notifyRetryTick = 2, time.Minute, 50*time.Millisecond
+	notifySessionBurst, notifySessionGap, notifyRetryTick = 2, 400*time.Millisecond, 10*time.Second
 	t.Cleanup(func() { notifySessionBurst, notifySessionGap, notifyRetryTick = oldBurst, oldGap, oldTick })
 
 	h := newTestHub(t, "hub.test")
@@ -299,11 +299,14 @@ func TestNotifierRateLimit(t *testing.T) {
 			want := i
 			waitFor(t, "burst publish", func() bool { return posts() == want })
 		} else {
-			time.Sleep(80 * time.Millisecond)
+			time.Sleep(40 * time.Millisecond)
 		}
 	}
-	time.Sleep(250 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
 	if got := posts(); got != 2 {
 		t.Fatalf("published %d notifications during rate-limit window, want 2", got)
 	}
+	// Once the rate-limit window expires, the latest still-current state (q4)
+	// publishes promptly without waiting for notifyRetryTick (10s).
+	waitFor(t, "delayed publish after window", func() bool { return posts() == 3 })
 }

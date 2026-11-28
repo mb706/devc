@@ -101,7 +101,10 @@ func notifyKey(sum *SessionSummary) string {
 		}
 		return SectionNeedsYou
 	case SectionFinished:
-		return SectionFinished + "/" + strconv.FormatInt(sum.DoneTurn, 10) + "/" + strconv.FormatInt(sum.Turn, 10)
+		if !sum.Live {
+			return SectionFinished + "/ended/" + strconv.FormatInt(sum.DoneTurn, 10) + "/" + strconv.FormatInt(sum.Turn, 10)
+		}
+		return SectionFinished + "/" + strconv.FormatInt(sum.DoneTurn, 10)
 	}
 	return sum.Section
 }
@@ -333,9 +336,11 @@ var (
 	notifyRetryMax  = 15 * time.Minute
 	clearMaxAge     = 7 * 24 * time.Hour
 	// notifySessionGap bounds how often one session may publish to ntfy
-	// after bursting notifySessionBurst notifications (X11 3).
-	notifySessionBurst = 3
-	notifySessionGap   = 30 * time.Second
+	// after bursting notifySessionBurst notifications (X11 3): generous
+	// enough for active multi-turn interaction, tight enough to cap a
+	// looping box without starving other sessions.
+	notifySessionBurst = 10
+	notifySessionGap   = time.Minute
 )
 
 // metaNotifyPos is the change ID the notifier has looked at.
@@ -509,11 +514,28 @@ func (n *notifier) run(ctx context.Context) {
 			continue
 		}
 		if len(cs) == 0 {
+			var wake <-chan time.Time
+			var timer *time.Timer
+			if d, ok := n.nextDueIn(n.s.now()); ok && d < notifyRetryTick {
+				timer = time.NewTimer(max(d, 0))
+				wake = timer.C
+			}
 			select {
 			case <-ctx.Done():
+				if timer != nil {
+					timer.Stop()
+				}
 				return
 			case <-ch:
+				if timer != nil {
+					timer.Stop()
+				}
+			case <-wake:
+				n.retryDue(ctx)
 			case <-tick.C:
+				if timer != nil {
+					timer.Stop()
+				}
 				n.retryDue(ctx)
 			}
 			continue
@@ -668,6 +690,39 @@ func (n *notifier) retire(ctx context.Context, r *NoteState) {
 	r.State, r.Tries, r.NextAt = NoteCleared, 0, n.s.now()
 	n.put(r)
 	n.clear(ctx, r)
+}
+
+// nextDueIn returns the shortest remaining delay until a due record's
+// NextAt, skipping pending records for machines that do not currently name
+// this hub their notifier (those stay at their old NextAt until a machine
+// role change triggers retryDue).
+func (n *notifier) nextDueIn(now time.Time) (time.Duration, bool) {
+	var earliest time.Time
+	notifies := map[string]bool{}
+	for _, m := range n.rows {
+		for _, r := range m {
+			if r.State != NotePending && r.State != NoteCleared {
+				continue
+			}
+			if r.State == NotePending {
+				on, ok := notifies[r.Machine]
+				if !ok {
+					on = n.machineNotifies(r.Machine)
+					notifies[r.Machine] = on
+				}
+				if !on {
+					continue
+				}
+			}
+			if earliest.IsZero() || r.NextAt.Before(earliest) {
+				earliest = r.NextAt
+			}
+		}
+	}
+	if earliest.IsZero() {
+		return 0, false
+	}
+	return earliest.Sub(now), true
 }
 
 // retryDue retries the publishes and clears that are due: a pending

@@ -749,9 +749,12 @@ func TestNotificationText(t *testing.T) {
 	if n := buildNotification(pub, "t", "s", huge, nil); len(n.Message) > maxNoteBytes || !strings.HasSuffix(n.Message, "…") {
 		t.Errorf("a long question: %d bytes", len(n.Message))
 	}
-	// Keys: a new question is a new notification; working is none.
+	// Keys: a new question or a new finished turn is a new notification;
+	// starting a new prompt before the previous turn is marked seen does
+	// not re-notify the same finished turn; working is none.
 	if notifyKey(q2) == notifyKey(q1) || notifyKey(sum(SectionWorking, nil)) != "" || notifyKey(nil) != "" ||
-		notifyKey(sum(SectionFinished, nil)) == notifyKey(sum(SectionFinished, func(s *SessionSummary) { s.DoneTurn = 3; s.Turn = 3 })) {
+		notifyKey(sum(SectionFinished, nil)) == notifyKey(sum(SectionFinished, func(s *SessionSummary) { s.DoneTurn = 3; s.Turn = 3 })) ||
+		notifyKey(sum(SectionFinished, func(s *SessionSummary) { s.Live = true })) != notifyKey(sum(SectionFinished, func(s *SessionSummary) { s.Live = true; s.Turn = 3 })) {
 		t.Error("notification keys")
 	}
 }

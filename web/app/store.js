@@ -453,6 +453,7 @@ export async function resolvePending(machine = '') {
             if (p.type === 'send') setOutbox(key(p.machine, p.params.session), p.id, 'unsent');
           }
         }
+      }
       changed();
     }
   } finally {
