@@ -65,6 +65,7 @@ export function TerminalTab({ s }) {
     if (!usable) return undefined;
     let closed = false;
     let t = null;
+    let removeVisible = () => {};
     setStatus('connecting');
     setReason('');
     (async () => {
@@ -104,7 +105,12 @@ export function TerminalTab({ s }) {
       const visible = () => {
         if (w.readyState === WebSocket.OPEN) w.send(JSON.stringify({ type: 'visible', visible: document.visibilityState === 'visible' }));
       };
+      if (closed) {
+        w.close();
+        return;
+      }
       document.addEventListener('visibilitychange', visible);
+      removeVisible = () => document.removeEventListener('visibilitychange', visible);
       w.onopen = visible;
       w.onmessage = (ev) => {
         if (typeof ev.data !== 'string') {
@@ -129,7 +135,7 @@ export function TerminalTab({ s }) {
         }
       };
       w.onclose = () => {
-        document.removeEventListener('visibilitychange', visible);
+        removeVisible();
         if (!closed) setStatus('ended');
       };
       w.onerror = () => {
@@ -138,6 +144,7 @@ export function TerminalTab({ s }) {
     })();
     return () => {
       closed = true;
+      removeVisible();
       if (ws.current) ws.current.close();
       ws.current = null;
       if (t) t.dispose();

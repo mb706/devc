@@ -58,19 +58,23 @@ func NewClient(api *url.URL, token string) *Client {
 
 // checkRedirect follows a few redirects (job logs redirect to signed
 // storage URLs), never to plain http unless the API itself is plain http
-// (a test server), and never from https to http. Go's client drops the
-// Authorization header itself on a redirect to a host that is neither
-// the API's host name nor a subdomain of it; the port is not compared.
+// (a test server), and never from https to http. It strips Authorization
+// whenever the redirect leaves the exact API origin (scheme, host and port),
+// because Go's default redirect policy keeps Authorization on subdomains
+// and alternate ports of the original host.
 func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
 		return errors.New("too many redirects")
 	}
-	if req.URL.Scheme != "https" && !(req.URL.Scheme == "http" && c.API.Scheme == "http" && strings.EqualFold(req.URL.Host, c.API.Host)) {
+	sameOrigin := strings.EqualFold(req.URL.Scheme, c.API.Scheme) && strings.EqualFold(req.URL.Host, c.API.Host)
+	if req.URL.Scheme != "https" && !(req.URL.Scheme == "http" && c.API.Scheme == "http" && sameOrigin) {
 		return fmt.Errorf("refusing a redirect to %s", req.URL.Scheme)
+	}
+	if !sameOrigin {
+		req.Header.Del("Authorization")
 	}
 	return nil
 }
-
 // Response is an answer as received, capped.
 type Response struct {
 	Status      int
@@ -150,22 +154,64 @@ func unwrapURL(err error) error {
 	return err
 }
 
-// readTail reads r and keeps its last max bytes; dropped counts the rest.
+// readTail reads r and keeps its last max bytes in a ring buffer (O(N));
+// dropped counts the bytes before the kept tail.
 func readTail(r io.Reader, max int64) ([]byte, int64, error) {
-	buf := make([]byte, 0, min(max, 1<<20))
+	if max <= 0 {
+		n, err := io.Copy(io.Discard, r)
+		return nil, n, err
+	}
+	var buf []byte
+	pos := 0
+	full := false
 	var dropped int64
 	chunk := make([]byte, 64<<10)
 	for {
 		n, err := r.Read(chunk)
 		if n > 0 {
-			buf = append(buf, chunk[:n]...)
-			if over := int64(len(buf)) - max; over > 0 {
-				dropped += over
-				buf = append(buf[:0], buf[over:]...)
+			data := chunk[:n]
+			if !full {
+				if int64(len(buf)+len(data)) <= max {
+					buf = append(buf, data...)
+				} else {
+					ring := make([]byte, max)
+					if int64(len(data)) >= max {
+						dropped += int64(len(buf)) + int64(len(data)) - max
+						copy(ring, data[int64(len(data))-max:])
+						pos = 0
+					} else {
+						over := int64(len(buf)+len(data)) - max
+						dropped += over
+						kept := copy(ring, buf[over:])
+						copy(ring[kept:], data)
+						pos = 0
+					}
+					buf = ring
+					full = true
+				}
+			} else {
+				dropped += int64(len(data))
+				if int64(len(data)) >= max {
+					copy(buf, data[int64(len(data))-max:])
+					pos = 0
+				} else {
+					first := copy(buf[pos:], data)
+					if first < len(data) {
+						pos = copy(buf, data[first:])
+					} else {
+						pos = (pos + first) % len(buf)
+					}
+				}
 			}
 		}
 		if err == io.EOF {
-			return buf, dropped, nil
+			if !full || pos == 0 {
+				return buf, dropped, nil
+			}
+			out := make([]byte, len(buf))
+			n1 := copy(out, buf[pos:])
+			copy(out[n1:], buf[:pos])
+			return out, dropped, nil
 		}
 		if err != nil {
 			return nil, 0, err

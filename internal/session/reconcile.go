@@ -72,7 +72,9 @@ func QueryLive(ctx context.Context, eng engine.Engine, container string) ([]Live
 	return ParseLive(res.Stdout)
 }
 
-// openSessions lists the sessions whose journals show no end.
+// openSessions lists the sessions whose journals show no end. Journals
+// whose last line is session.end are skipped cheaply without reading the
+// whole file (finding X6 4).
 func (s *Store) openSessions(ref names.ProjectRef) (map[string]bool, error) {
 	ids, err := journalSessions(s.Paths, ref)
 	if err != nil {
@@ -80,7 +82,11 @@ func (s *Store) openSessions(ref names.ProjectRef) (map[string]bool, error) {
 	}
 	open := map[string]bool{}
 	for _, id := range ids {
-		js, err := loadJournalState(s.Paths.JournalFile(ref, id))
+		f := s.Paths.JournalFile(ref, id)
+		if endedAtTail(f) {
+			continue
+		}
+		js, err := loadJournalState(f)
 		if err != nil {
 			return nil, err
 		}
@@ -94,18 +100,29 @@ func (s *Store) openSessions(ref names.ProjectRef) (map[string]bool, error) {
 // endSessions writes session.end with reason for every session in
 // candidates that is still open and not in live. The caller holds the lock.
 func (s *Store) endSessions(ref names.ProjectRef, candidates map[string]bool, live []Live, reason string) (int, error) {
+	if len(candidates) == 0 {
+		return 0, nil
+	}
 	alive := map[string]bool{}
 	for _, l := range live {
 		alive[l.Session] = true
 	}
-	open, err := s.openSessions(ref)
-	if err != nil {
-		return 0, err
-	}
 	n := 0
 	var errs []error
 	for id := range candidates {
-		if !open[id] || alive[id] {
+		if alive[id] {
+			continue
+		}
+		f := s.Paths.JournalFile(ref, id)
+		if endedAtTail(f) {
+			continue
+		}
+		js, err := loadJournalState(f)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if js.ended {
 			continue
 		}
 		if err := s.AppendHost(ref, id, hostEvent{proto.TypeSessionEnd, proto.SessionEnd{Reason: reason}}); err != nil {

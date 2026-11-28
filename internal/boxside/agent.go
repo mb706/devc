@@ -488,11 +488,11 @@ func (a *Agent) relay(c *net.UnixConn) {
 		return
 	}
 	done := make(chan struct{})
-	go func() {
+	a.goSafe("relay copy", func() {
 		defer close(done)
 		_, _ = io.Copy(st, r)
 		_ = st.Close() // the client is done writing
-	}()
+	})
 	_, _ = io.Copy(c, st)
 	c.Close()
 	<-done

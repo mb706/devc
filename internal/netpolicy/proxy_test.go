@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -522,14 +523,19 @@ func TestProxyTunnelsEnd(t *testing.T) {
 	// Expiry: the exception ends in 400 ms; the tunnel is closed then,
 	// although nothing asks for a check.
 	end := time.Now().Add(400 * time.Millisecond)
-	f.mu.Lock()
+	var timed atomic.Bool
+	timed.Store(true)
 	f.p.Policy = func() (ProxyPolicy, error) {
-		if time.Now().Before(end) {
-			return ProxyPolicy{Allow: allow, Exceptions: exc, Ends: end}, nil
+		if timed.Load() {
+			if time.Now().Before(end) {
+				return ProxyPolicy{Allow: allow, Exceptions: exc, Ends: end}, nil
+			}
+			return ProxyPolicy{Allow: allow}, nil
 		}
-		return ProxyPolicy{Allow: allow}, nil
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.policy, f.pErr
 	}
-	f.mu.Unlock()
 	conn, br := tunnel("exc.test")
 	if !closed(conn, br, 5*time.Second) {
 		t.Error("the tunnel survived its exception's expiry")
@@ -537,13 +543,12 @@ func TestProxyTunnelsEnd(t *testing.T) {
 	if time.Now().Before(end) {
 		t.Error("the tunnel was closed before the exception ended")
 	}
+	// Wait for the closed tunnel's watcher to exit before switching policy mode.
+	for deadline := time.Now().Add(5 * time.Second); f.p.Tunnels.Len() != 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	}
 	// Revocation: the record loses the exception and the owner asks for
 	// a check.
-	f.p.Policy = func() (ProxyPolicy, error) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.policy, f.pErr
-	}
+	timed.Store(false)
 	set(ProxyPolicy{Allow: allow, Exceptions: exc})
 	conn, br = tunnel("exc.test")
 	conn2, br2 := tunnel("allowed.test")
@@ -605,5 +610,25 @@ func TestProxyTunnelsEnd(t *testing.T) {
 	}
 	if e := f.lastLog(); e.Allowed || !strings.Contains(e.Reason, "connection closed") {
 		t.Errorf("log %+v", e)
+	}
+}
+
+// TestProxyPlainHostMatchesURL verifies that plain HTTP proxy requests
+// cannot spoof the Host header to front another domain on the same upstream.
+func TestProxyPlainHostMatchesURL(t *testing.T) {
+	f := newProxyFixture(t)
+	target := f.url("allowed.test", "/check")
+	conn, br := f.rawProxy("GET " + target + " HTTP/1.1\r\nHost: evil.example.com\r\nConnection: close\r\n\r\n")
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	wantHost := "allowed.test:" + strconv.Itoa(f.port)
+	if resp.StatusCode != 200 || string(body) != "hello "+wantHost+" /check" {
+		t.Fatalf("upstream saw %d %q, want Host %q", resp.StatusCode, body, wantHost)
 	}
 }

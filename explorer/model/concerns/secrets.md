@@ -103,7 +103,7 @@ An agent needs some credentials to work: its model's token, an API key for a ser
 A box controls the processes that receive secrets, its agent, and every request it sends on the channel.
 
 - **Asking for another project's secret.** The daemon answers for the channel's project only, and only for granted names.
-- **Keeping a grant the owner removed.** In daemon mode the daemon checks the current configuration, reloaded within three seconds; in files mode the file remains until the box stops.
+- **Keeping a grant the owner removed.** In daemon mode the daemon reloads the configuration on each `host.secret` request before checking the current grants; in files mode the file remains until the box stops.
 - **A grant added while the box runs.** Refused until the box's next start, in both modes ([[finding:C1-02]]): only the start that ran the container writes its capability record, and a command that finds the box running, without its readiness marker or not, never writes it again ([[internal/box.CheckStarted]], [[concern:box-lifecycle]]).
 - **A copy on disk.** Delivery and the gate's key generation refuse storage that is not memory-backed, unless the user set `DEVC_ALLOW_PERSISTENT_SECRETS=1`.
 - **A value in a log or command line.** The store and delivery use files; the daemon's answer carries the value in the response body only; the command runner hides the values a caller lists in errors and logs ([[concern:host-foundations]]).

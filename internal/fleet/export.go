@@ -86,13 +86,20 @@ func (x *exportWriter) add(name string, size int64, mode uint32, r io.Reader) er
 		return err
 	}
 	if n < size {
-		// A file that shrank while it was read is padded, keeping the tar
-		// well-formed.
-		if _, err := io.CopyN(x.tw, bytes.NewReader(make([]byte, size-n)), size-n); err != nil {
+		// A file that shrank while it was read is padded without a huge
+		// heap allocation, keeping the tar well-formed.
+		if _, err := io.CopyN(x.tw, zeroReader{}, size-n); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
 func (x *exportWriter) addBytes(name string, b []byte) error {

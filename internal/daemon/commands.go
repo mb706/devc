@@ -271,12 +271,35 @@ func (c *commander) drain(l *line, f *fifo) {
 		if len(f.items) == 0 || c.d.ctx.Err() != nil {
 			f.running = false
 			f.mu.Unlock()
+			c.maybeForgetLine(l)
 			return
 		}
 		r := f.items[0]
 		f.items = f.items[1:]
 		f.mu.Unlock()
 		c.execute(l, r)
+	}
+}
+
+// maybeForgetLine drops a session's line once both queues are empty and
+// the session is no longer live (finding X6 10).
+func (c *commander) maybeForgetLine(l *line) {
+	v, e := c.view(l.key)
+	if e != nil && v.Live {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lines[l.key] != l {
+		return
+	}
+	l.now.mu.Lock()
+	l.queued.mu.Lock()
+	empty := !l.now.running && len(l.now.items) == 0 && !l.queued.running && len(l.queued.items) == 0
+	l.queued.mu.Unlock()
+	l.now.mu.Unlock()
+	if empty {
+		delete(c.lines, l.key)
 	}
 }
 
@@ -299,10 +322,10 @@ func (c *commander) resume() {
 		case r.Receipt.Final && now.Sub(r.Receipt.At) > receiptKeep:
 			c.store.remove(r.Command.ID)
 		case r.Receipt.Final:
-		case now.Sub(r.Receipt.Accepted) > receiptKeep:
-			c.finish(r, proto.OutcomeRefused, "expired: waited longer than seven days")
 		case r.Receipt.Outcome == proto.OutcomeDelivering:
 			c.finish(r, proto.OutcomeUnknown, "the daemon stopped while delivering; not repeated")
+		case now.Sub(r.Receipt.Accepted) > receiptKeep:
+			c.finish(r, proto.OutcomeRefused, "expired: waited longer than seven days")
 		default:
 			c.dispatch(r)
 		}
@@ -567,8 +590,13 @@ func (c *commander) execute(l *line, r *cmdRecord) {
 			}
 		}
 		if queued {
+			left := receiptKeep - time.Since(r.Receipt.Accepted)
+			if left <= 0 {
+				c.finish(r, proto.OutcomeRefused, "expired: waited longer than seven days")
+				return
+			}
 			ended := false
-			c.waitFor(ctx, 365*24*time.Hour, func() bool {
+			ready := c.waitFor(ctx, left, func() bool {
 				v, _ = c.view(k)
 				ended = !v.Live
 				return ended || atRest(v, time.Now())
@@ -578,6 +606,10 @@ func (c *commander) execute(l *line, r *cmdRecord) {
 			}
 			if ended {
 				c.finish(r, proto.OutcomeRefused, "the session ended before it was ready for the text")
+				return
+			}
+			if !ready {
+				c.finish(r, proto.OutcomeRefused, "expired: waited longer than seven days")
 				return
 			}
 		}
@@ -805,11 +837,9 @@ func (c *commander) answerByHook(ctx context.Context, t *target) int {
 		c.finish(r, proto.OutcomeRefused, "stale answer: a hook waits for the question "+w.question+", not "+cmd.Question)
 		return answerDone
 	}
-	r.Receipt.Adapter = "hook"
-	if err := c.setDelivering(r); err != nil {
-		c.d.log.Warn("a command's state could not be stored; nothing was delivered, trying again later", "id", cmd.ID, "err", err)
-		return answerRetry
-	}
+	// Claim the waiting hook before persisting OutcomeDelivering so a
+	// waiter that timed out meanwhile never leaves a delivering receipt
+	// on disk before the screen path runs.
 	c.mu.Lock()
 	if c.questions[k] != w {
 		c.mu.Unlock()
@@ -819,6 +849,16 @@ func (c *commander) answerByHook(ctx context.Context, t *target) int {
 	}
 	delete(c.questions, k)
 	c.mu.Unlock()
+	r.Receipt.Adapter = "hook"
+	if err := c.setDelivering(r); err != nil {
+		c.mu.Lock()
+		if c.questions[k] == nil {
+			c.questions[k] = w
+		}
+		c.mu.Unlock()
+		c.d.log.Warn("a command's state could not be stored; nothing was delivered, trying again later", "id", cmd.ID, "err", err)
+		return answerRetry
+	}
 	w.ch <- proto.QuestionReply{Choice: cmd.Choice, Text: cmd.Text}
 	c.recordAnswer(ctx, t, cmd, "hook")
 	c.finish(r, proto.OutcomeDelivered, "returned to the waiting hook")

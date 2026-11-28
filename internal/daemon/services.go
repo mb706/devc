@@ -117,7 +117,7 @@ func newServiceManager(d *Daemon) *serviceManager {
 	if tr == nil {
 		tr = newServiceTransport()
 	}
-	m := &serviceManager{d: d, proxy: &svclogin.Proxy{Transport: tr}, ln: newConnListener(),
+	m := &serviceManager{d: d, proxy: &svclogin.Proxy{Transport: tr, TempDir: d.o.Paths.TmpDir()}, ln: newConnListener(),
 		logs: map[string]*svclogin.Log{}, noted: map[string]map[names.ProjectRef]time.Time{},
 		flights: map[string]*loginFlight{}, lastAuto: map[string]time.Time{}, lastErr: map[string]error{}}
 	m.srv = &http.Server{
@@ -296,11 +296,14 @@ func (w *boxWorker) serveService(ctx context.Context, st *yamux.Stream, br *bufi
 		return
 	}
 	ref := w.ref
+	var usedJar *svclogin.Jar
 	req := &svclogin.Request{Service: svc, Upstream: up, Head: head, Box: ref.String(),
 		Credential: func(ctx context.Context, path string) (svclogin.Credential, error) {
-			return d.svc.credential(ctx, ref, svc, up.Hostname(), path)
+			cred, jar, err := d.svc.credential(ctx, ref, svc, up.Hostname(), path)
+			usedJar = jar
+			return cred, err
 		},
-		LoginNeeded: func(reason string) { d.svc.loginNeeded(ref, svc, reason) },
+		LoginNeeded: func(reason string) { d.svc.loginNeeded(ref, svc, usedJar, reason) },
 		Log:         func(e svclogin.LogEntry) { d.svc.append(ref.Realm, svc.Name, e) },
 	}
 	sc := &svcConn{rc: conn, r: io.MultiReader(bytes.NewReader(raw), br), req: req, done: make(chan struct{})}
@@ -321,8 +324,10 @@ func (w *boxWorker) serveService(ctx context.Context, st *yamux.Stream, br *bufi
 	}
 }
 
-// credential is what the proxy adds to a request of the box of ref.
-func (m *serviceManager) credential(ctx context.Context, ref names.ProjectRef, svc *config.Service, host, path string) (svclogin.Credential, error) {
+// credential is what the proxy adds to a request of the box of ref; for
+// cookie services it also returns the jar the credential came from, so a
+// late 401 never marks a newer jar as needing a login (finding X10 2).
+func (m *serviceManager) credential(ctx context.Context, ref names.ProjectRef, svc *config.Service, host, path string) (svclogin.Credential, *svclogin.Jar, error) {
 	d := m.d
 	e := d.current()
 	store := d.secretStore(e)
@@ -331,16 +336,16 @@ func (m *serviceManager) credential(ctx context.Context, ref names.ProjectRef, s
 		v, err := store.Get(svc.Realm, svc.Auth.ValueSecret)
 		switch {
 		case errors.Is(err, secrets.ErrNotFound):
-			return svclogin.Credential{}, &svclogin.Unavailable{Msg: fmt.Sprintf("devc service %s: its credential is not set on the host; ask the user to run 'devc secret set %s %s'", svc.Name, svc.Realm, svc.Auth.ValueSecret)}
+			return svclogin.Credential{}, nil, &svclogin.Unavailable{Msg: fmt.Sprintf("devc service %s: its credential is not set on the host; ask the user to run 'devc secret set %s %s'", svc.Name, svc.Realm, svc.Auth.ValueSecret)}
 		case err != nil:
 			d.log.Error("reading a service credential", "service", serviceID(svc.Realm, svc.Name), "err", err)
-			return svclogin.Credential{}, &svclogin.Unavailable{Msg: fmt.Sprintf("devc service %s: the host could not read its credential", svc.Name)}
+			return svclogin.Credential{}, nil, &svclogin.Unavailable{Msg: fmt.Sprintf("devc service %s: the host could not read its credential", svc.Name)}
 		}
 		cred, err := svclogin.HeaderCredential(svc.Auth.Header, v)
 		if err != nil {
-			return svclogin.Credential{}, &svclogin.Unavailable{Msg: fmt.Sprintf("devc service %s: %s; ask the user to set it again with 'devc secret set %s %s'", svc.Name, err, svc.Realm, svc.Auth.ValueSecret)}
+			return svclogin.Credential{}, nil, &svclogin.Unavailable{Msg: fmt.Sprintf("devc service %s: %s; ask the user to set it again with 'devc secret set %s %s'", svc.Name, err, svc.Realm, svc.Auth.ValueSecret)}
 		}
-		return cred, nil
+		return cred, nil, nil
 	case config.ServiceAuthCookie:
 		jar, problem := m.loginProblem(svc, host)
 		if problem != "" && svc.Auth.Auto {
@@ -355,16 +360,16 @@ func (m *serviceManager) credential(ctx context.Context, ref names.ProjectRef, s
 					msg = fmt.Sprintf("devc service %s needs a login (%s); the automatic login failed (the user sees why with 'devc service status %s %s')", svc.Name, problem, svc.Realm, svc.Name)
 				}
 				m.markNeeded(ref, svc, jar, problem)
-				return svclogin.Credential{}, &svclogin.Unavailable{Msg: msg + fmt.Sprintf("; ask the user to run 'devc service login %s %s' on the host, then retry", svc.Realm, svc.Name)}
+				return svclogin.Credential{}, nil, &svclogin.Unavailable{Msg: msg + fmt.Sprintf("; ask the user to run 'devc service login %s %s' on the host, then retry", svc.Realm, svc.Name)}
 			}
 		}
 		if problem != "" {
 			m.markNeeded(ref, svc, jar, problem)
-			return svclogin.Credential{}, &svclogin.Unavailable{Msg: fmt.Sprintf("devc service %s needs a login: %s. Ask the user to run 'devc service login %s %s' on the host, then retry.", svc.Name, problem, svc.Realm, svc.Name)}
+			return svclogin.Credential{}, nil, &svclogin.Unavailable{Msg: fmt.Sprintf("devc service %s needs a login: %s. Ask the user to run 'devc service login %s %s' on the host, then retry.", svc.Name, problem, svc.Realm, svc.Name)}
 		}
-		return jar.Credential(host, path, time.Now()), nil
+		return jar.Credential(host, path, time.Now()), jar, nil
 	}
-	return svclogin.Credential{}, fmt.Errorf("unknown kind %q", svc.Auth.Kind)
+	return svclogin.Credential{}, nil, fmt.Errorf("unknown kind %q", svc.Auth.Kind)
 }
 
 // loadJar reads a cookie service's jar (nil when there is none).
@@ -431,13 +436,19 @@ func (m *serviceManager) markNeeded(ref names.ProjectRef, svc *config.Service, j
 	}
 }
 
-// loginNeeded handles a cookie service's upstream asking for a login.
-func (m *serviceManager) loginNeeded(ref names.ProjectRef, svc *config.Service, reason string) {
-	jar, err := m.loadJar(svc)
+// loginNeeded handles a cookie service's upstream asking for a login. When
+// a newer jar has already replaced used (e.g. a concurrent auto-login or
+// `devc service login` completed while this request was in flight), this
+// late failure is ignored so the fresh jar is not poisoned (finding X10 2).
+func (m *serviceManager) loginNeeded(ref names.ProjectRef, svc *config.Service, used *svclogin.Jar, reason string) {
+	cur, err := m.loadJar(svc)
 	if err != nil {
-		jar = nil
+		cur = nil
 	}
-	m.markNeeded(ref, svc, jar, reason)
+	if used != nil && cur != nil && cur.LoginAt.After(used.LoginAt) {
+		return
+	}
+	m.markNeeded(ref, svc, cur, reason)
 	if svc.Auth.Auto {
 		m.d.goSafe("service login "+serviceID(svc.Realm, svc.Name), func() { _ = m.autoLogin(m.d.ctx, svc) })
 	}

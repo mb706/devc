@@ -57,6 +57,8 @@ const (
 	opGT         = "SCMP_CMP_GT"
 	opMaskedEQ   = "SCMP_CMP_MASKED_EQ"
 	cloneNewUser = 0x10000000
+	afNetlink    = 16
+	netlinkAudit = 9
 	afALG        = 38
 	errEPERM     = 1
 	errENOSYS    = 38
@@ -287,6 +289,39 @@ func restrictSockets(p *Profile) error {
 	var out []Syscall
 	replaced := 0
 	for _, s := range p.Syscalls {
+		if slices.Contains(s.Names, "socket") && s.Action == actErrno && len(s.Args) == 2 &&
+			s.Args[0].Index == 0 && s.Args[0].Op == opEQ && s.Args[0].Value == afNetlink &&
+			s.Args[1].Index == 2 && s.Args[1].Op == opEQ && s.Args[1].Value == netlinkAudit {
+			// Match low 32 bits of domain and protocol (CVE-2026-123876):
+			// kernel truncates int arguments to 32 bits while seccomp compares 64.
+			r := s
+			r.Args = []Arg{
+				{Index: 0, Value: 0xFFFFFFFF, ValueTwo: afNetlink, Op: opMaskedEQ},
+				{Index: 2, Value: 0xFFFFFFFF, ValueTwo: netlinkAudit, Op: opMaskedEQ},
+			}
+			r.Comment = DevcComment + "no NETLINK_AUDIT sockets (32-bit masked)"
+			out = append(out, r)
+			continue
+		}
+		if slices.Contains(s.Names, "socket") && s.Action == actAllow && len(s.Args) == 2 &&
+			s.Args[0].Index == 0 && s.Args[0].Op == opEQ && s.Args[0].Value == afNetlink &&
+			s.Args[1].Index == 2 && s.Args[1].Op == opNE && s.Args[1].Value == netlinkAudit {
+			// Replace "domain == 16 && proto != 9" with 64-bit interval checks on
+			// proto covering [0, 2^32) \ {9}, closing upper-32-bit truncation bypasses.
+			for _, iv := range allowedIntervals(map[uint64]bool{netlinkAudit: true}) {
+				for _, cmp := range intervalArgs(iv) {
+					cmp.Index = 2
+					r := s
+					r.Args = []Arg{s.Args[0], cmp}
+					r.Comment = fmt.Sprintf("%sAF_NETLINK protos %d-%d (no NETLINK_AUDIT)", DevcComment, iv.lo, iv.hi)
+					if iv.lo == iv.hi {
+						r.Comment = fmt.Sprintf("%sAF_NETLINK proto %d (no NETLINK_AUDIT)", DevcComment, iv.lo)
+					}
+					out = append(out, r)
+				}
+			}
+			continue
+		}
 		a, ok := domainArg(s)
 		if !slices.Contains(s.Names, "socket") || s.Action != actAllow || !ok || a.Op != opNE {
 			out = append(out, s)

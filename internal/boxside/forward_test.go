@@ -148,6 +148,78 @@ func TestForwardClientGone(t *testing.T) {
 	}
 }
 
+// TestForwardHalfCloseStreaming: a client that calls CloseWrite (TCP FIN)
+// and keeps reading a response stream longer than Grace keeps its
+// connection while response bytes are flowing and ACKed (finding J-03).
+func TestForwardHalfCloseStreaming(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	boxLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("cannot listen: %v", err)
+	}
+	defer boxLn.Close()
+	go func() {
+		c, err := boxLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.ReadAll(c) // wait for client CloseWrite EOF
+		// Stream 6 chunks spaced 120ms apart (~720ms > 300ms Grace).
+		for range 6 {
+			time.Sleep(120 * time.Millisecond)
+			if _, err := c.Write([]byte("chunk\n")); err != nil {
+				return
+			}
+		}
+	}()
+	userNS, _ := os.Open(os.DevNull)
+	netNS, _ := os.Open(os.DevNull)
+	defer userNS.Close()
+	defer netNS.Close()
+	started := time.Now().UTC()
+	eng := engine.NewFake()
+	eng.Containers["devc-demo-hello"] = engine.ContainerInfo{Name: "devc-demo-hello", State: engine.ContainerState{Running: true, Pid: 777, Started: started}}
+	f := &netpolicy.Forwarder{Runner: execx.Real{}, Engine: eng, Nsenter: exe, Exe: "/nonexistent/devc", Container: "devc-demo-hello",
+		Box: &netpolicy.Pinned{PID: 777, Started: started, UserNS: userNS, NetNS: netNS}, Port: boxLn.Addr().(*net.TCPAddr).Port,
+		Poll: time.Hour, Admission: netpolicy.NewAdmission(2, nil), Grace: 300 * time.Millisecond}
+	hostLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- f.Serve(ctx, hostLn) }()
+	defer func() {
+		cancel()
+		<-served
+	}()
+	conn, err := net.Dial("tcp4", hostLn.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	tc := conn.(*net.TCPConn)
+	if _, err := tc.Write([]byte("req")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tc.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	_ = tc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	got, err := io.ReadAll(tc)
+	if err != nil {
+		t.Fatalf("reading half-closed response: %v (got %q)", err, got)
+	}
+	want := strings.Repeat("chunk\n", 6)
+	if string(got) != want {
+		t.Fatalf("half-closed response = %q, want %q", got, want)
+	}
+}
+
 // lockedWriter serialises writes to w.
 type lockedWriter struct {
 	mu *sync.Mutex

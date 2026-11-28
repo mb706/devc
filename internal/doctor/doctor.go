@@ -76,6 +76,7 @@ type Host struct {
 
 	User         string
 	UID          int
+	GID          int
 	ProjectsRoot string
 	StateDir     string
 	// Timeout bounds each external command; zero means 15 seconds.
@@ -107,6 +108,7 @@ func NewHost(runner execx.Runner, eng engine.Engine, user string, uid int, proje
 		KillFuse:     KillFuseOverlayfs,
 		User:         user,
 		UID:          uid,
+		GID:          os.Getgid(),
 		ProjectsRoot: projectsRoot,
 		StateDir:     stateDir,
 	}
@@ -291,8 +293,12 @@ func checkSubIDs(_ context.Context, h *Host, es *engineState) Check {
 	// IDs can also come from another source (nsswitch "subid:"); the engine's
 	// actual mapping is authoritative when it is available.
 	if es.available() && es.infoErr == nil {
+		gid := h.GID
+		if gid == 0 && h.UID != 0 {
+			gid = h.UID
+		}
 		u := engine.SubordinateIDs(es.info.UIDMap, h.UID)
-		g := engine.SubordinateIDs(es.info.GIDMap, h.UID)
+		g := engine.SubordinateIDs(es.info.GIDMap, gid)
 		if u >= minSubIDs && g >= minSubIDs {
 			c.Status = OK
 			c.Detail = fmt.Sprintf("engine maps %d UIDs and %d GIDs (%s)", u, g, c.Detail)
@@ -497,13 +503,15 @@ func checkSELinux(ctx context.Context, h *Host, _ *engineState) Check {
 	}
 	c.Status = Fail
 	c.Detail = mode + "; " + strings.Join(wrong, ", ")
-	c.Hint = fmt.Sprintf("sudo semanage fcontext -a -t container_file_t '%s(/.*)?'\n"+
-		"sudo semanage fcontext -a -t container_file_t '%s(/.*)?'\n"+
-		"sudo restorecon -R %s %s", h.ProjectsRoot, h.StateDir, h.ProjectsRoot, h.StateDir)
+	projRE := regexp.QuoteMeta(h.ProjectsRoot) + "(/.*)?"
+	stateRE := regexp.QuoteMeta(h.StateDir) + "(/.*)?"
+	c.Hint = fmt.Sprintf("sudo semanage fcontext -a -t container_file_t '%s'\n"+
+		"sudo semanage fcontext -a -t container_file_t '%s'\n"+
+		"sudo restorecon -RF %s %s", projRE, stateRE, shQuote(h.ProjectsRoot), shQuote(h.StateDir))
 	c.RootFix = []string{
-		"semanage fcontext -a -t container_file_t " + shQuote(h.ProjectsRoot+"(/.*)?"),
-		"semanage fcontext -a -t container_file_t " + shQuote(h.StateDir+"(/.*)?"),
-		"restorecon -R " + shQuote(h.ProjectsRoot) + " " + shQuote(h.StateDir),
+		"semanage fcontext -a -t container_file_t " + shQuote(projRE),
+		"semanage fcontext -a -t container_file_t " + shQuote(stateRE),
+		"restorecon -RF " + shQuote(h.ProjectsRoot) + " " + shQuote(h.StateDir),
 	}
 	return c
 }
@@ -567,7 +575,7 @@ func (h *Host) appArmorProfileFor(bin string) string {
 			continue
 		}
 		s := string(b)
-		if profileAttaches(s, bin) && strings.Contains(s, "userns") {
+		if profileAttaches(s, bin) && profileAllowsUserns(s) {
 			return filepath.Join("/etc/apparmor.d", de.Name())
 		}
 	}
@@ -584,6 +592,26 @@ func profileAttaches(profile, bin string) bool {
 		}
 		if len(f) >= 1 && f[0] == bin {
 			return true
+		}
+	}
+	return false
+}
+
+// profileAllowsUserns reports whether profile grants userns (ignoring
+// comments and explicit deny rules).
+func profileAllowsUserns(profile string) bool {
+	for _, line := range strings.Split(profile, "\n") {
+		if i := strings.IndexByte(line, '#'); i >= 0 {
+			line = line[:i]
+		}
+		f := strings.Fields(strings.TrimSpace(line))
+		if len(f) == 0 || f[0] == "deny" {
+			continue
+		}
+		for _, tok := range f {
+			if tok == "userns," || tok == "userns" {
+				return true
+			}
 		}
 	}
 	return false

@@ -45,21 +45,24 @@ const (
 
 // router serves local URLs.
 type router struct {
-	d    *Daemon
-	ctx  context.Context
-	srv  *http.Server
-	ln   net.Listener
-	port int
-	sem  chan struct{}
-	tr   *http.Transport
+	d       *Daemon
+	ctx     context.Context
+	srv     *http.Server
+	ln      net.Listener
+	port    int
+	sem     chan struct{}
+	tr      *http.Transport
 	// adm bounds the dial processes (connections to boxes, idle ones in
 	// the transport's pool included) across every box (C20a).
 	adm *netpolicy.Admission
 
+	nsenterOnce sync.Once
+	nsenterPath string
+	nsenterErr  error
+
 	mu   sync.Mutex
 	pins map[names.ProjectRef]*routerPin
 }
-
 // routerPin is one box generation's pinned namespaces.
 type routerPin struct {
 	containerID string
@@ -264,7 +267,7 @@ func crossOrigin(r *http.Request) string {
 	upgrade := r.Header.Get("Upgrade") != "" || httpHeaderHas(r.Header, "Connection", "upgrade")
 	safe := r.Method == http.MethodGet || r.Method == http.MethodHead
 	if origins := r.Header.Values("Origin"); (upgrade || !safe) && len(origins) > 0 {
-		own := "http://" + strings.ToLower(strings.TrimSuffix(r.Host, "."))
+		own := "http://" + canonicalLocalHost(r.Host)
 		if len(origins) != 1 || strings.ToLower(origins[0]) != own {
 			return fmt.Sprintf("a request from origin %q", strings.Join(origins, ", "))
 		}
@@ -280,6 +283,15 @@ func crossOrigin(r *http.Request) string {
 	return ""
 }
 
+
+// canonicalLocalHost lowercases host and strips any trailing FQDN dot
+// before an optional :port, matching ParseLocalHost.
+func canonicalLocalHost(host string) string {
+	if i := strings.LastIndexByte(host, ':'); i >= 0 {
+		return strings.ToLower(strings.TrimSuffix(host[:i], ".")) + host[i:]
+	}
+	return strings.ToLower(strings.TrimSuffix(host, "."))
+}
 // httpHeaderHas reports whether a comma-separated header lists token.
 func httpHeaderHas(h http.Header, name, token string) bool {
 	for _, v := range h.Values(name) {
@@ -294,7 +306,17 @@ func httpHeaderHas(h http.Header, name, token string) bool {
 
 // dial connects to a box port named by a route key
 // ("<container id prefix>-<port>.box.devc.invalid:80").
-func (rt *router) dial(ctx context.Context, _, addr string) (net.Conn, error) {
+func (rt *router) dial(ctx context.Context, _, addr string) (conn net.Conn, err error) {
+	var boxName string
+	if ref, ok := ctx.Value(routeRefKey{}).(names.ProjectRef); ok {
+		boxName = names.BoxName(ref)
+	}
+	defer func() {
+		if v := recover(); v != nil {
+			recoverTask(rt.d.log, v, &task{box: boxName, what: "router dial"})
+			conn, err = nil, errors.New("router: internal error while dialling box")
+		}
+	}()
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -316,12 +338,14 @@ func (rt *router) dial(ctx context.Context, _, addr string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	nsenter, err := execx.LookPath("nsenter")
-	if err != nil {
-		return nil, fmt.Errorf("the router needs nsenter (package util-linux): %w", err)
+	rt.nsenterOnce.Do(func() {
+		rt.nsenterPath, rt.nsenterErr = execx.LookPath("nsenter")
+	})
+	if rt.nsenterErr != nil {
+		return nil, fmt.Errorf("the router needs nsenter (package util-linux): %w", rt.nsenterErr)
 	}
 	e := rt.d.current()
-	f := &netpolicy.Forwarder{Runner: rt.d.o.Runner, Engine: e.eng, Nsenter: nsenter, Exe: rt.d.o.Executable,
+	f := &netpolicy.Forwarder{Runner: rt.d.o.Runner, Engine: e.eng, Nsenter: rt.nsenterPath, Exe: rt.d.o.Executable,
 		Container: names.BoxName(ref), Box: pin, Port: port, Admission: rt.adm}
 	return f.Dial(rt.ctx)
 }

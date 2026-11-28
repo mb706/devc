@@ -149,6 +149,10 @@ type BankInput struct {
 	// (adopting a clone). A branch whose box tip has not moved since keeps
 	// the relay's head, which a pull may have advanced (finding B8).
 	BoxTips map[string]string
+	// OccupiedBankRefs lists existing ref names under refs/devc/bank/
+	// (including child paths from preserved refused updates) so newly
+	// allocated bank timestamps skip any D/F-conflicting names (J-02).
+	OccupiedBankRefs map[string]bool
 	// Now is the host's clock in Unix seconds.
 	Now int64
 	// SameSnapshot reports whether two snapshot commits have the same tree
@@ -182,6 +186,38 @@ func stamp(now, newest int64) int64 {
 		return newest + 1
 	}
 	return now
+}
+
+// nextFreeBankRef chooses refs/devc/bank/<branch>/<ts> starting at
+// stamp(now, newest) and skipping any timestamp whose path collides with
+// or is a directory/file prefix of an existing ref in occupied (J-02).
+func nextFreeBankRef(branch string, now, newest int64, occupied map[string]bool) string {
+	ts := stamp(now, newest)
+	if len(occupied) == 0 {
+		return BankPrefix + branch + "/" + strconv.FormatInt(ts, 10)
+	}
+	for {
+		cand := BankPrefix + branch + "/" + strconv.FormatInt(ts, 10)
+		if !refPathConflict(cand, occupied) {
+			return cand
+		}
+		ts++
+	}
+}
+
+// refPathConflict reports whether cand equals any key in occupied, is a
+// directory prefix of one (cand+"/…"), or sits beneath one (k+"/…").
+func refPathConflict(cand string, occupied map[string]bool) bool {
+	if occupied[cand] {
+		return true
+	}
+	candDir := cand + "/"
+	for k := range occupied {
+		if strings.HasPrefix(k, candDir) || strings.HasPrefix(cand, k+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func sortedKeys(m map[string]string) []string {
@@ -245,7 +281,7 @@ func PlanBank(in BankInput) BankPlan {
 		ch := BranchChange{Branch: b, Old: old, New: oid}
 		last := in.LastBank[b]
 		if last.OID != oid {
-			ch.BankRef = BankPrefix + b + "/" + strconv.FormatInt(stamp(in.Now, last.Time), 10)
+			ch.BankRef = nextFreeBankRef(b, in.Now, last.Time, in.OccupiedBankRefs)
 		}
 		p.Branches = append(p.Branches, ch)
 	}
@@ -312,6 +348,9 @@ type RefSet struct {
 	// pushed tip.
 	Pending    map[string]string
 	PendingOwn map[string]bool
+	// BankRefs holds every existing ref under BankPrefix (including nested
+	// or pending ones) so timestamp allocation can avoid D/F conflicts (J-02).
+	BankRefs map[string]bool
 }
 
 // splitStamped splits "<name>/<unix-time>".
@@ -334,7 +373,7 @@ func SortRefs(refs []Ref) RefSet {
 		LastBank: map[string]Stamped{}, LastSnap: map[string]Stamped{}, NewestTag: map[string]int64{},
 		DevcTags: map[string]map[string]bool{}, DevcTagNewest: map[string]Stamped{}, BoxTips: map[string]string{},
 		InBranches: map[string]string{}, InWIP: map[string]string{}, InTags: map[string]string{}, Pending: map[string]string{},
-		PendingOwn: map[string]bool{},
+		PendingOwn: map[string]bool{}, BankRefs: map[string]bool{},
 	}
 	newer := func(m map[string]Stamped, name string, st Stamped) {
 		if cur, ok := m[name]; !ok || st.Time > cur.Time {
@@ -355,6 +394,9 @@ func SortRefs(refs []Ref) RefSet {
 	}
 	for _, r := range refs {
 		n := r.Name
+		if strings.HasPrefix(n, BankPrefix) {
+			s.BankRefs[n] = true
+		}
 		if _, ok := s.Pending[n]; ok {
 			continue // not settled: counts for nothing yet
 		}

@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -296,6 +297,9 @@ type candidate struct {
 	rel   string
 	max   int64
 	class string
+	// hostOnly is true for host-written durable files (journals, logs,
+	// savepoint index) that no box can modify in place.
+	hostOnly bool
 }
 
 // hostFiles lists the host-written durable files of a realm (journals,
@@ -308,7 +312,7 @@ func hostFiles(dir string) []candidate {
 		if err == nil && fi.Mode().IsRegular() && archive.ValidRel(rel) == nil {
 			// Host-written logs grow by appending; one that is compacted or
 			// rotated starts a new generation, and every one is kept.
-			out = append(out, candidate{rel: rel, max: 1 << 40, class: archive.ClassAppend})
+			out = append(out, candidate{rel: rel, max: 1 << 40, class: archive.ClassAppend, hostOnly: true})
 		}
 	}
 	list := func(sub string) []os.DirEntry {
@@ -472,7 +476,9 @@ func realmRefusalOf(err error) (*HubError, bool) {
 	if !errors.As(err, &he) {
 		return nil, false
 	}
-	return he, he.Quota() || (he.Status >= 400 && he.Status < 500)
+	// 429 is hub-wide admission throttling (Retry-After), not a refusal
+	// specific to one realm.
+	return he, he.Quota() || (he.Status >= 400 && he.Status < 500 && he.Status != http.StatusTooManyRequests)
 }
 
 // kindError sorts the error that ended one kind of a realm's upload (its
@@ -610,10 +616,24 @@ func (u *Uploader) syncAppend(ctx context.Context, pc *passCtx, cd candidate, f 
 	if fs.Sent == size && fs.Committed == size && src.Ino == fs.Ino && src.MTime == fs.MTime && (size == 0 || fs.Hash != "") {
 		return 0, false, nil // unchanged and complete on the hub
 	}
-	// The prefix the hub holds must still be the file's: whenever the file
-	// changed (or there is more to send) all of it is hashed again.
+	// Host-written append-only files cannot be rewritten in place by a box:
+	// when the inode is unchanged and the file grew monotonically, resume
+	// the saved SHA-256 state in O(delta) instead of re-reading from byte 0.
+	// Box-writable transcripts always re-hash their uploaded prefix to detect
+	// in-place prefix edits.
 	h := sha256.New()
-	if fs.Sent > 0 && (size < fs.Sent || src.Ino != fs.Ino || src.MTime != fs.MTime || size > fs.Sent || fs.Hash == "") {
+	resumed := false
+	// For host-written append-only files that strictly grew on the same
+	// inode, verify the first and last 64 bytes of the uploaded prefix
+	// before resuming the saved SHA-256 state in O(delta). An in-place
+	// O_TRUNC+write rewrite (e.g. compaction or manual rewrite) alters the
+	// head/tail sample and falls back to full prefix verification.
+	if cd.hostOnly && fs.Sent > 0 && size > fs.Sent && src.Ino == fs.Ino && fs.Hash != "" && len(fs.HashState) > 0 && samplesMatch(f, fs.Sent, fs.HeadSample, fs.TailSample) {
+		if bu, ok := h.(encoding.BinaryUnmarshaler); ok && bu.UnmarshalBinary(fs.HashState) == nil {
+			resumed = true
+		}
+	}
+	if !resumed && fs.Sent > 0 && (size < fs.Sent || src.Ino != fs.Ino || src.MTime != fs.MTime || size > fs.Sent || fs.Hash == "") {
 		changed := size < fs.Sent
 		if !changed {
 			if _, err := io.Copy(h, io.NewSectionReader(f, 0, fs.Sent)); err != nil {
@@ -633,7 +653,7 @@ func (u *Uploader) syncAppend(ctx context.Context, pc *passCtx, cd candidate, f 
 			*fs = FileState{Class: fs.Class, Gen: fs.Gen + 1, Committed: -1, Regen: u.Now()}
 			h.Reset()
 		}
-	} else if fs.Sent > 0 {
+	} else if !resumed && fs.Sent > 0 {
 		// Unchanged since the last pass and nothing more to send.
 		if fs.Committed != fs.Sent {
 			behind, err := u.send(ctx, pc, cd, f, size, fs, h, nil)
@@ -793,9 +813,13 @@ func (u *Uploader) send(ctx context.Context, pc *passCtx, cd candidate, r io.Rea
 			if _, err := io.Copy(h, io.NewSectionReader(r, 0, fs.Sent)); err != nil {
 				return size, err
 			}
-			fs.Hash = ""
+			fs.Hash, fs.HashState, fs.HeadSample, fs.TailSample = "", nil, nil, nil
 			if fs.Sent > 0 {
 				fs.Hash = hex.EncodeToString(h.Sum(nil))
+				if bm, ok := h.(encoding.BinaryMarshaler); ok {
+					fs.HashState, _ = bm.MarshalBinary()
+				}
+				fs.HeadSample, fs.TailSample = readSamples(r, fs.Sent)
 			}
 		}
 	}
@@ -868,7 +892,11 @@ func (u *Uploader) upload(ctx context.Context, pc *passCtx, cd candidate, r io.R
 						if _, err := io.Copy(h, io.NewSectionReader(r, 0, fs.Sent)); err != nil {
 							return size - fs.Sent, err
 						}
-						fs.Hash = hex.EncodeToString(h.Sum(nil))
+						fs.Hash, fs.HashState, fs.HeadSample, fs.TailSample = hex.EncodeToString(h.Sum(nil)), nil, nil, nil
+						if bm, ok := h.(encoding.BinaryMarshaler); ok {
+							fs.HashState, _ = bm.MarshalBinary()
+						}
+						fs.HeadSample, fs.TailSample = readSamples(r, fs.Sent)
 					}
 					continue
 				}
@@ -885,11 +913,46 @@ func (u *Uploader) upload(ctx context.Context, pc *passCtx, cd candidate, r io.R
 		if h != nil {
 			h.Write(buf)
 			fs.Hash = hex.EncodeToString(h.Sum(nil))
+			if bm, ok := h.(encoding.BinaryMarshaler); ok {
+				fs.HashState, _ = bm.MarshalBinary()
+			}
 		}
 		fs.Sent, fs.Checked, fs.Fixed = reply.Length, true, true
+		if h != nil && cd.hostOnly && fs.Sent > 0 {
+			fs.HeadSample, fs.TailSample = readSamples(r, fs.Sent)
+		}
 		u.store.maybeSave(u.state)
 	}
 	return 0, nil
+}
+
+const sampleLen = 64
+
+// readSamples returns up to sampleLen bytes from the start and end of
+// r[0:sent] for cheap O(1) spot-checking of host-written append-only files.
+func readSamples(r io.ReaderAt, sent int64) (head, tail []byte) {
+	if sent <= 0 {
+		return nil, nil
+	}
+	n := min(int64(sampleLen), sent)
+	head = make([]byte, n)
+	if _, err := r.ReadAt(head, 0); err != nil {
+		return nil, nil
+	}
+	tail = make([]byte, n)
+	if _, err := r.ReadAt(tail, sent-n); err != nil {
+		return nil, nil
+	}
+	return head, tail
+}
+
+// samplesMatch checks that r[0:sent] still starts with head and ends with tail.
+func samplesMatch(r io.ReaderAt, sent int64, head, tail []byte) bool {
+	if len(head) == 0 || len(tail) == 0 {
+		return false
+	}
+	gotHead, gotTail := readSamples(r, sent)
+	return bytes.Equal(gotHead, head) && bytes.Equal(gotTail, tail)
 }
 
 // commit marks the generation complete at fs.Sent on the hub (an empty

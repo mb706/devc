@@ -46,16 +46,19 @@ const (
 	// refused connections.
 	refusalLogEvery = time.Minute
 	// ClientGoneGrace is how long a dial process may go on once its
-	// client's side of the connection has ended (H1-02): long enough for
-	// the box to send the rest of an answer, short enough that a box that
-	// never closes its side cannot keep the connection's place.
+	// client's connection has closed, reset, or failed keepalive (J-03):
+	// legitimate TCP half-closes (SHUT_WR) are preserved while the client
+	// is still receiving response data.
 	ClientGoneGrace = 10 * time.Second
 )
 
 // clientPoll is how often relay looks at whether a connection's client
-// has gone.
-var clientPoll = 250 * time.Millisecond
-
+// has gone; keepAliveConfig enables TCP keepalive on accepted forward
+// sockets so vanished clients without a FIN/RST are still detected.
+var (
+	clientPoll      = 250 * time.Millisecond
+	keepAliveConfig = net.KeepAliveConfig{Enable: true, Idle: 30 * time.Second, Interval: 5 * time.Second, Count: 3}
+)
 // Admission bounds the connections that run at once. A connection that
 // finds no place is refused at once, before any process is started, and
 // refusals are logged at most once per interval, with their number.
@@ -333,6 +336,7 @@ func (f *Forwarder) relay(ctx context.Context, conn net.Conn) {
 		f.logf("unexpected connection type %T", conn)
 		return
 	}
+	_ = tc.SetKeepAliveConfig(keepAliveConfig)
 	file, err := tc.File()
 	if err != nil {
 		f.logf("%v", err)
@@ -379,11 +383,14 @@ func (f *Forwarder) grace() time.Duration {
 	return ClientGoneGrace
 }
 
-// endAfterClient calls end f.grace() after the client's side of the
-// connection whose socket is file has ended (it shut down its sending
-// side, closed, or reset), unless done is closed first: the dial process
-// shares the socket, and the host only looks at its state, every
-// clientPoll, without reading from it.
+// endAfterClient ends the dial process when the client connection is
+// gone: immediately after f.grace() on hang-up/error (POLLHUP|POLLERR),
+// or after f.grace() of idle silence on the response stream following a
+// client FIN (POLLRDHUP). While the box is actively sending bytes that
+// the client ACKs (Bytes_acked advancing in TCP_INFO), the grace timer
+// resets so long streaming responses to a half-closed client complete
+// without truncation (J-03), while a client that closed completely with
+// a silent/hostile box still gets reaped after f.grace() (H1-02).
 func (f *Forwarder) endAfterClient(file *os.File, done <-chan struct{}, end func()) {
 	rc, err := file.SyscallConn()
 	if err != nil {
@@ -391,33 +398,59 @@ func (f *Forwarder) endAfterClient(file *os.File, done <-chan struct{}, end func
 	}
 	t := time.NewTicker(clientPoll)
 	defer t.Stop()
-	for !clientGone(rc) {
+	var idleSince time.Time
+	var lastAcked uint64
+	grace := f.grace()
+	for {
+		hup, rdhup, acked := clientState(rc)
+		switch {
+		case hup:
+			g := time.NewTimer(grace)
+			defer g.Stop()
+			select {
+			case <-done:
+			case <-g.C:
+				end()
+			}
+			return
+		case rdhup:
+			now := time.Now()
+			if idleSince.IsZero() || acked != lastAcked {
+				idleSince = now
+				lastAcked = acked
+			} else if now.Sub(idleSince) >= grace {
+				end()
+				return
+			}
+		default:
+			idleSince = time.Time{}
+		}
 		select {
 		case <-done:
 			return
 		case <-t.C:
 		}
 	}
-	g := time.NewTimer(f.grace())
-	defer g.Stop()
-	select {
-	case <-done:
-	case <-g.C:
-		end()
-	}
 }
 
-// clientGone reports whether the peer of a socket has ended its side: a
-// FIN (POLLRDHUP), or a hang-up or error. poll never consumes data.
-func clientGone(rc syscall.RawConn) bool {
-	gone := false
+// clientState inspects the socket without consuming data: hup reports a
+// full hang-up or error (POLLHUP|POLLERR), rdhup a peer FIN (POLLRDHUP),
+// and acked the kernel's TCP_INFO Bytes_acked counter (for detecting
+// active response flow to a half-closed client).
+func clientState(rc syscall.RawConn) (hup, rdhup bool, acked uint64) {
 	_ = rc.Control(func(fd uintptr) {
 		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLRDHUP}}
 		if n, err := unix.Poll(fds, 0); err == nil && n > 0 {
-			gone = fds[0].Revents&(unix.POLLRDHUP|unix.POLLHUP|unix.POLLERR) != 0
+			hup = fds[0].Revents&(unix.POLLHUP|unix.POLLERR) != 0
+			rdhup = fds[0].Revents&unix.POLLRDHUP != 0
+		}
+		if rdhup && !hup {
+			if ti, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO); err == nil {
+				acked = ti.Bytes_acked
+			}
 		}
 	})
-	return gone
+	return hup, rdhup, acked
 }
 
 // Dial opens one connection to the forwarded port in the box, for callers

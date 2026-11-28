@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -100,12 +101,14 @@ func readSmall(p string) ([]byte, error) {
 	if !fi.Mode().IsRegular() || fi.Size() > maxKeyFile {
 		return nil, fmt.Errorf("%s is not a regular file of at most %d bytes", p, maxKeyFile)
 	}
-	b := make([]byte, fi.Size())
-	n, err := f.Read(b)
-	if err != nil && n != len(b) {
+	b, err := io.ReadAll(io.LimitReader(f, maxKeyFile+1))
+	if err != nil {
 		return nil, err
 	}
-	return b[:n], nil
+	if int64(len(b)) > maxKeyFile {
+		return nil, fmt.Errorf("%s is larger than %d bytes", p, maxKeyFile)
+	}
+	return b, nil
 }
 
 // EnsureHostKey creates the gate's host key once per machine and returns

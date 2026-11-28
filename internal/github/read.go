@@ -143,18 +143,25 @@ func PlanRead(p proto.GitHubParams, own Repo, extra []Repo) (Plan, error) {
 var segmentRE = regexp.MustCompile(`^[A-Za-z0-9._~:@!$'()*+,;=-]+$`)
 
 // ParseAPIPath validates the path of `devc gh api`: repos/<owner>/<repo>
-// with an optional rest and query. No percent-encoding, backslashes,
-// fragments, empty, "." or ".." segments are accepted.
+// with an optional rest and query. The path rejects percent-encoding,
+// backslashes, fragments, spaces, control characters, and empty, "." or ".."
+// segments; the query string allows percent-encoding (validated by
+// url.ParseQuery) and rejects spaces, controls, backslashes and fragments.
 func ParseAPIPath(s string) (Repo, string, url.Values, error) {
 	if s == "" || len(s) > maxAPIPath {
 		return Repo{}, "", nil, badRead("the API path must be 1 to %d characters", maxAPIPath)
 	}
-	for i := 0; i < len(s); i++ {
-		if c := s[i]; c <= 0x20 || c >= 0x7f || c == '%' || c == '\\' || c == '#' {
-			return Repo{}, "", nil, badRead("the API path %q contains %q (percent-encoding, backslashes, fragments, spaces and control characters are not accepted)", proto.Printable(proto.Truncate(s, 80)), string(rune(c)))
+	p, rawq, _ := strings.Cut(s, "?")
+	for i := range len(p) {
+		if c := p[i]; c <= 0x20 || c >= 0x7f || c == '%' || c == '\\' || c == '#' {
+			return Repo{}, "", nil, badRead("the API path %q contains %q (percent-encoding, backslashes, fragments, spaces and control characters are not accepted in the path)", proto.Printable(proto.Truncate(s, 80)), string(rune(c)))
 		}
 	}
-	p, rawq, _ := strings.Cut(s, "?")
+	for i := range len(rawq) {
+		if c := rawq[i]; c <= 0x20 || c >= 0x7f || c == '\\' || c == '#' {
+			return Repo{}, "", nil, badRead("the API query %q contains %q (backslashes, fragments, spaces and control characters are not accepted)", proto.Printable(proto.Truncate(s, 80)), string(rune(c)))
+		}
+	}
 	p = strings.TrimPrefix(p, "/")
 	segs := strings.Split(p, "/")
 	if len(segs) < 3 || segs[0] != "repos" {

@@ -433,18 +433,21 @@ func (c *Config) Resolved(ref names.ProjectRef) (*Resolved, error) {
 // GlobalView is config.toml with defaults applied plus the effective roots;
 // it is what `devc config show` prints without a project.
 type GlobalView struct {
-	ConfigDir    string        `toml:"config_dir" json:"config_dir"`
-	StateDir     string        `toml:"state_dir" json:"state_dir"`
-	RuntimeDir   string        `toml:"runtime_dir" json:"runtime_dir"`
-	ProjectsRoot string        `toml:"projects_root" json:"projects_root"`
-	Engine       string        `toml:"engine" json:"engine"`
-	DefaultEnv   string        `toml:"default_env" json:"default_env"`
-	Box          GlobalBox     `toml:"box" json:"box"`
-	GUI          GlobalGUI     `toml:"gui" json:"gui"`
-	SELinux      GlobalSELinux `toml:"selinux" json:"selinux"`
-	Secrets      GlobalSecrets `toml:"secrets" json:"secrets"`
-	Hubs         []Hub         `toml:"hubs" json:"hubs"`
-	Router       GlobalRouter  `toml:"router" json:"router"`
+	ConfigDir    string         `toml:"config_dir" json:"config_dir"`
+	StateDir     string         `toml:"state_dir" json:"state_dir"`
+	RuntimeDir   string         `toml:"runtime_dir" json:"runtime_dir"`
+	ProjectsRoot string         `toml:"projects_root" json:"projects_root"`
+	Engine       string         `toml:"engine" json:"engine"`
+	DefaultEnv   string         `toml:"default_env" json:"default_env"`
+	MachineName  string         `toml:"machine_name,omitempty" json:"machine_name,omitempty"`
+	Box          GlobalBox      `toml:"box" json:"box"`
+	GUI          GlobalGUI      `toml:"gui" json:"gui"`
+	SELinux      GlobalSELinux  `toml:"selinux" json:"selinux"`
+	Secrets      GlobalSecrets  `toml:"secrets" json:"secrets"`
+	Terminal     GlobalTerminal `toml:"terminal" json:"terminal"`
+	Sync         GlobalSync     `toml:"sync" json:"sync"`
+	Hubs         []Hub          `toml:"hubs" json:"hubs"`
+	Router       GlobalRouter   `toml:"router" json:"router"`
 }
 
 // View returns the global view. An unresolvable runtime directory is shown
@@ -462,10 +465,13 @@ func (c *Config) View() GlobalView {
 		ProjectsRoot: c.Paths.ProjectsRoot(),
 		Engine:       c.Global.Engine,
 		DefaultEnv:   c.Global.DefaultEnv,
+		MachineName:  c.Global.MachineName,
 		Box:          c.Global.Box,
 		GUI:          c.Global.GUI,
 		SELinux:      c.Global.SELinux,
 		Secrets:      c.Global.Secrets,
+		Terminal:     c.Global.Terminal,
+		Sync:         c.Global.Sync,
 		Hubs:         hubs,
 		Router:       c.Global.Router,
 	}

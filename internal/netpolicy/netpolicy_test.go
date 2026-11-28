@@ -710,7 +710,7 @@ func TestForwarder(t *testing.T) {
 	}
 	// The box restarts with the same PID but another start: the forward
 	// ends with that generation.
-	eng.Containers["devc-demo-hello"] = engine.ContainerInfo{Name: "devc-demo-hello", State: engine.ContainerState{Running: true, Pid: 777, Started: started.Add(time.Second)}}
+	eng.SetContainer("devc-demo-hello", engine.ContainerInfo{Name: "devc-demo-hello", State: engine.ContainerState{Running: true, Pid: 777, Started: started.Add(time.Second)}})
 	select {
 	case err := <-done:
 		if !errors.Is(err, ErrBoxGone) {

@@ -181,11 +181,7 @@ func (d *Daemon) apiSessions(ctx context.Context, _ *proto.Conn, params json.Raw
 	if p.Sync {
 		sctx, cancel := context.WithTimeout(ctx, syncTimeout)
 		e := d.current()
-		for _, ref := range refs {
-			if _, err := d.refresh(sctx, e, ref); err != nil {
-				d.noteInvalid(ref, 0, err.Error())
-			}
-		}
+		d.refreshAll(sctx, e, refs, true)
 		cancel()
 	}
 	res.Warnings = d.takeWarnings(refs)

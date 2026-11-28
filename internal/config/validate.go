@@ -353,7 +353,8 @@ func validateHarness(h *Harness, ps *problems) {
 		if in.Path == "" {
 			k.bad("install.path", "required when install.method is \"local\"")
 		} else if strings.HasPrefix(in.Path, "~/") {
-			if strings.ContainsAny(in.Path, "\x00\n\r") || strings.Contains(in.Path, "/../") {
+			rest := in.Path[2:]
+			if rest == "" || strings.ContainsAny(in.Path, "\x00\n\r") || path.Clean(rest) != rest || rest == ".." || strings.HasPrefix(rest, "../") || strings.Contains(rest, "/../") || strings.HasSuffix(rest, "/..") {
 				k.bad("install.path", "%q must be a clean path", in.Path)
 			}
 		} else {

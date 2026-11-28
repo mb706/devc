@@ -69,7 +69,7 @@ func TestLogin(t *testing.T) {
 		}
 		return execx.Result{Stdout: []byte(output), Stderr: []byte("posting the form for alice with hunter2-very-secret\n\x1b[31mok\n")}, nil
 	}
-	l := &Login{Engine: eng, Store: store, Paths: p, ContextDir: filepath.Join(root, "ctx"), Now: func() time.Time { return now }}
+	l := &Login{Engine: eng, Store: store, Paths: p, ContextDir: filepath.Join(root, "ctx"), AllowPersistent: true, Now: func() time.Time { return now }}
 	if err := WriteState(p.ServiceStateFile("demo", "intranet"), State{NeedsLogin: true, Since: now.Add(-time.Hour), Reason: "401"}); err != nil {
 		t.Fatal(err)
 	}
@@ -95,9 +95,10 @@ func TestLogin(t *testing.T) {
 	if st, _ := ReadState(p.ServiceStateFile("demo", "intranet")); st.NeedsLogin {
 		t.Errorf("the login did not clear the mark: %+v", st)
 	}
-	// The scratch directory is gone.
-	if des, _ := os.ReadDir(p.TmpDir()); len(des) != 0 {
-		t.Errorf("left in %s: %v", p.TmpDir(), des)
+	// The scratch directory is gone from the runtime directory.
+	rt, _ := p.RuntimeDir()
+	if des, _ := os.ReadDir(rt); len(des) != 0 {
+		t.Errorf("left in %s: %v", rt, des)
 	}
 
 	// Failures.

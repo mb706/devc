@@ -46,6 +46,7 @@ template = "opencode-managed.json.tmpl"
 path = "/etc/opencode/devc-instructions.md"
 
 [env]
+OPENCODE_DISABLE_AUTOUPDATE = "1"
 
 [launch]
 args = []

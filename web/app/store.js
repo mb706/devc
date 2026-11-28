@@ -134,9 +134,9 @@ export async function checkAuth() {
     set({ me, auth: 'ok', authDetail: '' });
     return true;
   } catch (e) {
-    if (e.status === 401) set({ auth: 'login', totp: !!e.body.totp, authDetail: '' });
-    else if (e.status === 404) set({ auth: 'nocert', authDetail: e.message });
-    else if (e.status === 403) set({ auth: 'revoked', authDetail: e.message });
+    if (e.status === 401) { clearCache(); set({ auth: 'login', totp: !!e.body.totp, authDetail: '' }); }
+    else if (e.status === 404) { clearCache(); set({ auth: 'nocert', authDetail: e.message }); }
+    else if (e.status === 403) { clearCache(); set({ auth: 'revoked', authDetail: e.message }); }
     else set({ auth: 'offline', authDetail: e.message });
     return false;
   }
@@ -176,7 +176,7 @@ export async function loadSnapshot(current = () => true) {
   for (const m of machines.machines) ms[m.name] = m;
   const rs = {};
   for (const r of requests.requests) rs[key(r.machine, r.id)] = r;
-  const pos = Math.min(inbox.stream_id, machines.stream_id ?? inbox.stream_id, requests.stream_id);
+  const pos = Math.min(snap, machines.stream_id ?? snap, requests.stream_id ?? snap);
   set({ sessions, sessionVer: vers, machines: ms, requests: rs, savedAt: 0, loadedAt: Date.now() });
   resolvePending();
   return pos;
@@ -446,10 +446,13 @@ export async function resolvePending(machine = '') {
         }
       } catch (e) {
         if (e.status === 404 && state.pending[p.id] && !p.known) {
-          p.outcome = 'unsent';
-          if (p.type === 'send') setOutbox(key(p.machine, p.params.session), p.id, 'unsent');
+          // The daemon prunes final receipts after 7 days; a 404 for a
+          // command older than that does not prove it never arrived.
+          if (!p.at || Date.now() - p.at < 7 * 86400e3) {
+            p.outcome = 'unsent';
+            if (p.type === 'send') setOutbox(key(p.machine, p.params.session), p.id, 'unsent');
+          }
         }
-      }
       changed();
     }
   } finally {

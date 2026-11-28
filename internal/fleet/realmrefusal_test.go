@@ -229,4 +229,18 @@ func TestRealmRefusalContained(t *testing.T) {
 			t.Errorf("demo rests after a server error: %+v", st.Realms[0])
 		}
 	})
+	t.Run("too many requests", func(t *testing.T) {
+		h := startHub(t)
+		m := twoRealms(t)
+		cl, rt := h.client("m1")
+		cl.HTTP.Transport = &pathsRT{next: rt, refuse: "/demo/" + archive.FilesDir + "/requests/", status: http.StatusTooManyRequests}
+		u := m.uploader(h)
+		err := u.Pass(ctx, m.c, cl, m.w)
+		if err == nil || strings.Contains(err.Error(), "realm demo") {
+			t.Fatalf("429 should end the pass without blaming realm demo: %v", err)
+		}
+		if st := u.Status(); st.Realms[0].RestsUntil != nil || st.Realms[0].Error != "" {
+			t.Errorf("demo rests after 429: %+v", st.Realms[0])
+		}
+	})
 }

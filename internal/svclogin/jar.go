@@ -277,21 +277,31 @@ func ParseJar(b []byte, service string) (*Jar, error) {
 	if err := dec.Decode(&j); err != nil {
 		return nil, fmt.Errorf("the stored cookie jar is not a valid jar: %s", jsonProblem(err))
 	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, errors.New("the stored cookie jar has trailing data")
+	}
 	if j.V != 1 || j.Service != service || j.LoginAt.IsZero() {
 		return nil, errors.New("the stored cookie jar is not a jar of this service")
 	}
 	for i := range j.Cookies {
 		normalizeCookie(&j.Cookies[i])
 	}
+	if len(j.Cookies) > maxCookies {
+		return nil, fmt.Errorf("the stored cookie jar has more than %d cookies", maxCookies)
+	}
 	// The host is checked when the cookies are used (Header): the jar
-	// itself only needs to be well-formed.
+	// itself only needs to be well-formed and free of duplicates.
+	seen := map[string]bool{}
 	for _, c := range j.Cookies {
 		if err := checkCookies([]Cookie{c}, strings.TrimPrefix(c.Domain, ".")); err != nil {
 			return nil, fmt.Errorf("the stored cookie jar is invalid: %w", err)
 		}
-	}
-	if len(j.Cookies) > maxCookies {
-		return nil, fmt.Errorf("the stored cookie jar has more than %d cookies", maxCookies)
+		key := c.Name + "\x00" + strings.TrimPrefix(c.Domain, ".") + "\x00" + c.Path
+		if seen[key] {
+			return nil, errors.New("the stored cookie jar lists a cookie twice for the same domain and path")
+		}
+		seen[key] = true
 	}
 	return &j, nil
 }

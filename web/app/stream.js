@@ -53,7 +53,7 @@ function open() {
   src.addEventListener('ready', (e) => {
     track(e);
     retryDelay = 1000;
-    set({ stream: 'live' });
+    set(state.auth === 'offline' ? { auth: 'ok', authDetail: '', stream: 'live' } : { stream: 'live' });
   });
   src.addEventListener('reset', () => {
     if (es !== src) return;
@@ -78,17 +78,18 @@ function open() {
   src.onopen = () => {
     // A stream that resumes sends nothing until something changes.
     retryDelay = 1000;
-    set({ stream: 'live' });
+    set(state.auth === 'offline' ? { auth: 'ok', authDetail: '', stream: 'live' } : { stream: 'live' });
   };
   src.onerror = () => {
     if (es !== src) return;
     if (src.readyState === EventSource.CLOSED) {
-      // The hub answered with an error (logged out, revoked) or the
-      // connection failed for good: find out why, then try again later.
+      // The hub answered with an error (logged out, revoked, 502) or the
+      // connection failed for good: find out why, then try again later
+      // when authenticated or transiently offline (hub/proxy restart).
       es = null;
       set({ stream: 'retrying' });
       checkAuth().then((ok) => {
-        if (ok) schedule();
+        if (ok || state.auth === 'offline') schedule();
       });
     } else {
       set({ stream: 'retrying' });
@@ -124,6 +125,13 @@ async function resync() {
 }
 
 async function reconnect() {
+  if (state.auth === 'offline') {
+    const ok = await checkAuth();
+    if (!ok) {
+      if (state.auth === 'offline') schedule();
+      return;
+    }
+  }
   if (lastId === null && !(await resync())) {
     set({ stream: 'retrying' });
     if (!(await checkAuth())) {
@@ -160,7 +168,7 @@ function onVisibility() {
       close();
       set({ stream: 'closed' });
     }, 30000);
-  } else if (!es && state.auth === 'ok') {
+  } else if (!es && (state.auth === 'ok' || state.auth === 'offline')) {
     retryDelay = 1000;
     reconnect();
   }

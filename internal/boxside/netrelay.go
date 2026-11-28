@@ -102,11 +102,11 @@ func (a *Agent) relayTCP(c net.Conn, method string, params any) {
 	}
 	_ = st.SetWriteDeadline(time.Time{})
 	done := make(chan struct{})
-	go func() {
+	a.goSafe("relay tcp copy", func() {
 		defer close(done)
 		_, _ = io.Copy(st, c)
 		_ = st.Close() // the client is done sending (yamux: a half-close)
-	}()
+	})
 	_, _ = io.Copy(c, st)
 	if tc, ok := c.(*net.TCPConn); ok {
 		_ = tc.CloseWrite()

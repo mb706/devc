@@ -461,10 +461,20 @@ func awaitGroup(g *group, deadline time.Time) bool {
 			return false
 		}
 		_ = g.signal(syscall.SIGKILL)
-		time.Sleep(pause)
-		if deadline.IsZero() {
-			pause = min(2*pause, time.Second)
+		sleep := pause
+		if !deadline.IsZero() {
+			if left := time.Until(deadline); left <= 0 {
+				return !groupRuns(pgid)
+			} else if sleep > left {
+				sleep = left
+			}
 		}
+		time.Sleep(sleep)
+		maxPause := time.Second
+		if !deadline.IsZero() {
+			maxPause = 250 * time.Millisecond
+		}
+		pause = min(2*pause, maxPause)
 	}
 }
 

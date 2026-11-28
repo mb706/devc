@@ -167,6 +167,17 @@ func (m *Minter) Token(ctx context.Context, api *url.URL, scope string, app App,
 	if m.tokens == nil {
 		m.tokens = map[string]Token{}
 	}
+	now := m.now()
+	for k, v := range m.tokens {
+		if !now.Before(v.Expires) {
+			delete(m.tokens, k)
+		}
+	}
+	for k, v := range m.verified {
+		if now.Sub(v.At) >= verifiedFor {
+			delete(m.verified, k)
+		}
+	}
 	m.tokens[ckey] = t
 	m.mu.Unlock()
 	return t, nil

@@ -57,7 +57,7 @@ template = "codex-requirements.toml.tmpl"
 [env]
 
 [launch]
-args = []
+args = ["--no-daemon"]
 resume = ["resume", "{id}"]
 
 [status]

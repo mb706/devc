@@ -257,7 +257,7 @@ An agent on a GitHub project wants to read pull requests, issues and failed CI r
 
 **Which repository.** [[internal/github.ParseRepo]] reads `owner/name` from the project's `upstream` (https, ssh, git or `host:owner/repo`), which must be on the web host of `DEVC_GITHUB_URL` (default github.com); any other upstream makes the project "not a GitHub project", and all three ways refuse. API calls go to `DEVC_GITHUB_API` (default api.github.com) through one client ([[internal/github.Client]]), which caps answers, follows at most four redirects and only to https, and replaces its own credential in every body and error with `[redacted]`.
 
-**The host's credential.** [[internal/github.HostToken]] reads the realm secret `github-token`, else runs `gh auth token --hostname <host>` from `/` (15 seconds, no terminal); the value must be one word of printable ASCII. It is read for each facade read by the daemon and each `devc pr` command on the host, and nowhere else, unless `token:` names it (below). [[diagram:github-credentials]]
+**The host's credential.** [[internal/github.HostToken]] reads the realm secret `github-token`, else runs `gh auth token --hostname <host>` from `/` (15 seconds, no terminal); the value must be one word of printable ASCII. It is read for each facade read by the daemon and each `devc pr` command on the host, and nowhere else (no box grant, `token:` included, may name `github-token`). [[diagram:github-credentials]]
 
 | | The box sends | The host does | The box gets |
 |---|---|---|---|
@@ -278,7 +278,7 @@ An agent on a GitHub project wants to read pull requests, issues and failed CI r
 A box controls every field of a read and of a request, when and how often it asks for a token, and everything it does with a token it holds.
 
 - **Reading other repositories.** A repository is named only as `owner/name` or in an API path, checked against GitHub's name rules, and must be the project's or listed in `grants.github_read` at the start and now. The project's own is its upstream as configured now, without a capability record.
-- **Shaping the request.** Unknown parameter fields are refused when the parameters are decoded; [[internal/github.ParseAPIPath]] wants `repos/<owner>/<repo>[/…]` in printable ASCII without `%`, `\`, `#`, spaces, or empty, `.` and `..` segments. Every request is a GET built on the API base. What stays open is whatever the host's credential may GET below the allowed repositories.
+- **Shaping the request.** Unknown parameter fields are refused when decoded; [[internal/github.ParseAPIPath]] requires `repos/<owner>/<repo>[/…]` in printable ASCII with no `%`, `\`, `#`, spaces, empty, `.` or `..` path segments (query strings accept percent-encoding). Every request is a GET built on the API base.
 - **Getting the credential.** It is in no file, variable or argument of the box; answers, errors and the daemon's log never carry it. No grant may name `github-token` or the App's key secret, `token:<secret>` included ([[internal/config.Config.checkBoxSecret]]).
 - **Spending the user's rate limit.** 120 reads and 120 token requests a minute per project, 5 MiB per answer.
 - **Publishing.** Only the local CLI may approve `pr` and `comment` ([[internal/requests.MayDecide]]). Branch, title, body and base are the box's: approving pushes that branch to the upstream under the same name, a fast-forward only, unless it is the base, a default branch or protected (refused before the bank, [[internal/cli.checkPRBranch]]) or not in the relay after it ([[internal/cli.checkPRBanked]], [[doc:docs/dev/LEFTOVER.md#github-service-logins-the-desktop-x10]], item 3). Box-chosen text goes only into `--flag=value` arguments before the `--` that ends the options, so none of it becomes an option or names the project ([[internal/daemon.requestCommands]]).
@@ -288,7 +288,7 @@ A box controls every field of a read and of a request, when and how often it ask
 ## Decisions that are not obvious
 
 - **A raw stream for reads**, not a JSON-RPC result: an answer may hold 5 MiB, a channel line at most 1 MiB.
-- **No percent-encoding at all** in API paths: the simplest way to rule out encoded separators; a query with encoded values cannot be expressed.
+- **No percent-encoding in API paths**: rules out encoded separators in paths while allowing percent-encoded queries (`url.ParseQuery`).
 - **The token always comes from the daemon**, whatever `secrets.delivery` says, so the next ask after expiry gets a fresh one; a process keeps the `GH_TOKEN` it started with.
 - **The probe token** exists because no call authenticated with the App's JWT gives a repository's ID.
 - **`grants.github = "none"`** means the same as `relay`.

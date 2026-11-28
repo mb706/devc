@@ -345,10 +345,37 @@ func (rs *requestService) status(ctx context.Context, ref names.ProjectRef, para
 			// meanwhile, and only a request still pending expires
 			// (finding C1-18).
 			rs.mu.Lock()
-			if cur, err := rs.store.Load(ref); err == nil {
+			cur, err := rs.store.Load(ref)
+			if err == nil {
 				rs.expireLocked(ctx, ref, cur)
 			}
+			// Re-check whether the request actually left pending state;
+			// if storing the expiry failed (e.g. full disk), do not spin
+			// past the deadline or client cancellation (finding X6 1).
+			stillExpired := false
+			if err != nil {
+				stillExpired = true
+			} else if after, lerr := rs.store.Load(ref); lerr != nil {
+				stillExpired = true
+			} else {
+				for i := range after {
+					if after[i].ID == p.ID && requests.Expired(&after[i], rs.now()) {
+						stillExpired = true
+					}
+				}
+			}
 			rs.mu.Unlock()
+			if !stillExpired {
+				continue
+			}
+			if time.Until(deadline) <= 0 {
+				return nil, proto.Errorf(proto.CodeInternal, "the host could not expire request %s", p.ID)
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(min(time.Second, time.Until(deadline))):
+			}
 			continue
 		}
 		left := time.Until(deadline)

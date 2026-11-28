@@ -51,6 +51,7 @@ func (d *Daemon) secret(_ context.Context, ref names.ProjectRef, containerID str
 	if !names.ValidSecret(p.Name) {
 		return nil, proto.Errorf(proto.CodeInvalidParams, "invalid secret name")
 	}
+	d.fresh()
 	e := d.current()
 	if e.cfg.Global.Secrets.Delivery != config.DeliveryDaemon {
 		return nil, proto.Errorf(proto.CodeRefused, "secrets are delivered as files (secrets.delivery in config.toml); look in /run/devc-secrets")

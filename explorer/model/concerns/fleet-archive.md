@@ -90,7 +90,7 @@ refs = ["internal/boxside.ArchiveWorker.Run", "internal/boxside.DecodeArchiveLis
 tests = ["internal/boxside.TestArchiveWorker"]
 
 [[invariant]]
-text = "A refusal the hub answers (507, or a 4xx) stays with its realm: a reached quota ends that realm's pass, another refusal only the kind it hit (the files, or one repository); the realm's uploads rest for ten minutes with the refusal in `devc sync status`, and the other realms go on in the same pass. A server error or a network error ends the pass, and nothing rests."
+text = "A refusal the hub answers (507, or a 4xx other than 429 and per-file handled 400/409/413) stays with its realm: a reached quota ends that realm's pass, another refusal only the kind it hit (the files, or one repository); the realm's uploads rest for ten minutes with the refusal in `devc sync status`, and the other realms go on in the same pass. A 429, server error or network error ends the pass, and nothing rests."
 refs = ["internal/fleet.Uploader.Pass", "internal/fleet.Uploader.realmPass", "internal/fleet.realmRefusalOf", "internal/fleet.kindError", "internal/cli.newSyncCmd"]
 tests = ["internal/fleet.TestRealmRefusalContained"]
 

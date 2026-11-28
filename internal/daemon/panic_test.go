@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mb706/devc/internal/config"
 	"github.com/mb706/devc/internal/engine"
 	"github.com/mb706/devc/internal/execx"
 	"github.com/mb706/devc/internal/gitx"
@@ -253,6 +255,53 @@ func TestProjectsPanic(t *testing.T) {
 	}
 	log := logw.String()
 	if strings.Contains(log, panicSecret) || !strings.Contains(log, "in=projects.list") {
+		t.Errorf("log:\n%s", log)
+	}
+}
+
+// panicInspectEngine wraps engine.Engine and panics on Inspect.
+type panicInspectEngine struct {
+	engine.Engine
+}
+
+func (panicInspectEngine) Inspect(context.Context, string) (engine.ContainerInfo, error) {
+	panic("dial inspect: " + panicSecret)
+}
+
+// TestRouterDialPanic: a panic inside router.dial (invoked by net/http's
+// transport on its own goroutine) is recovered, logged without its secret
+// value, and fails only that request (finding J-04).
+func TestRouterDialPanic(t *testing.T) {
+	var logw lockedLog
+	r := newRig(t)
+	r.logw = &logw
+	r.writeProject(t, "harnesses = [\"claude\"]\n[box]\nports = [8080]\n")
+	r.tweak = func(o *Options) {
+		o.RouterListen = "127.0.0.1:0"
+		o.Engine = func(*config.Config) engine.Engine { return panicInspectEngine{r.eng} }
+	}
+	r.boxUp(true)
+	r.start()
+	for deadline := time.Now().Add(10 * time.Second); r.d.boxState(hello) != "running"; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the box watch did not see the box")
+		}
+	}
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s/", r.d.router.ln.Addr().String()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = fmt.Sprintf("8080.hello.demo.localhost:%d", r.d.router.port)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("router request: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", resp.StatusCode)
+	}
+	log := logw.String()
+	if !strings.Contains(log, "panic recovered") || !strings.Contains(log, "router dial") || strings.Contains(log, panicSecret) {
 		t.Errorf("log:\n%s", log)
 	}
 }

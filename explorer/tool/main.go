@@ -354,7 +354,7 @@ func build(o options, stdout, stderr io.Writer) int {
 	if len(o.only) > 0 {
 		fmt.Fprintf(stdout, "explore: --only hides %d errors and %d warnings about other files\n", hiddenErrs, hiddenWarns)
 	}
-	failed := errs+hiddenErrs > 0 || (o.strict && warns > 0)
+	failed := errs+hiddenErrs > 0 || (o.strict && warns+hiddenWarns > 0)
 	cnt := core.Build.Counts
 	fmt.Fprintf(stdout, "explore: %d packages, %d symbols, %d uses, %d commands, %d RPC methods, %d routes, %d event types, %d configuration keys, %d environment variables\n",
 		cnt.Packages, cnt.Symbols, cnt.Uses, cnt.Commands, cnt.RPC, cnt.Routes, cnt.Events, cnt.Config, cnt.Env)

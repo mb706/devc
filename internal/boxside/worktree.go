@@ -98,7 +98,7 @@ func (r *Repo) addWorktree(o AddWorktreeOptions, dir string) (string, bool, erro
 // Dirty reports whether a worktree has uncommitted changes, untracked
 // files included.
 func (r *Repo) Dirty(w Worktree) (bool, error) {
-	out, err := r.Git(w.Path, nil, nil, "status", "--porcelain", "--untracked-files=normal")
+	out, err := r.Git(w.Path, []string{"GIT_OPTIONAL_LOCKS=0"}, nil, "status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		return false, err
 	}
@@ -127,7 +127,7 @@ type WorktreeRemoval struct {
 // untracked files a snapshot leaves out (snapshotSplit). The worktree's
 // data link is left out: removing it loses nothing.
 func (r *Repo) Unpreserved(w Worktree) ([]string, error) {
-	ignored, err := r.Git(w.Path, nil, nil, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+	ignored, err := r.Git(w.Path, []string{"GIT_OPTIONAL_LOCKS=0"}, nil, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
 	if err != nil {
 		return nil, err
 	}

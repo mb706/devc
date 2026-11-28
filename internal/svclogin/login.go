@@ -61,6 +61,9 @@ type Login struct {
 	SecurityOpts []string
 	// ContextDir is where the installer image is built when it is missing.
 	ContextDir string
+	// AllowPersistent permits writing temporary login secrets to a
+	// non-memory-backed runtime directory (DEVC_ALLOW_PERSISTENT_SECRETS=1).
+	AllowPersistent bool
 	// Out receives progress (building the installer image).
 	Out io.Writer
 	Now func() time.Time
@@ -144,10 +147,25 @@ func (l *Login) run(ctx context.Context, s *config.Service, redactp *[]string) (
 		// surrounding white space, which a login script may well strip.
 		redact = append(redact, string(v), string(secrets.TrimValue(v)), strings.TrimSpace(string(v)))
 	}
-	if err := l.Paths.Ensure(l.Paths.TmpDir()); err != nil {
+	scratchBase := l.Paths.TmpDir()
+	if len(values) > 0 {
+		rt, err := l.Paths.RuntimeDir()
+		if err != nil {
+			return nil, fmt.Errorf("locating the runtime directory for login secrets: %w", err)
+		}
+		if err := l.Paths.Ensure(rt); err != nil {
+			return nil, err
+		}
+		if !l.AllowPersistent {
+			if err := secrets.CheckMemoryFS(rt); err != nil {
+				return nil, err
+			}
+		}
+		scratchBase = rt
+	} else if err := l.Paths.Ensure(scratchBase); err != nil {
 		return nil, err
 	}
-	scratch, err := os.MkdirTemp(l.Paths.TmpDir(), "service-login-")
+	scratch, err := os.MkdirTemp(scratchBase, "service-login-")
 	if err != nil {
 		return nil, err
 	}

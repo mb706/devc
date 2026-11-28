@@ -257,7 +257,7 @@ func (s *Service) RecordUpdate(ctx context.Context, p *Project, u PushedRef, hea
 			ch.Old = u.Old
 		}
 		if last := set.LastBank[b]; last.OID != u.New {
-			ch.BankRef = BankPrefix + b + "/" + strconv.FormatInt(stamp(now, last.Time), 10)
+			ch.BankRef = nextFreeBankRef(b, now, last.Time, set.BankRefs)
 			own := heads != nil && heads[b] == u.New
 			if err := p.Relay.update(ctx, pendingRecord(ch.BankRef, u.New, own), recordConfig); err != nil {
 				return PushRecord{}, err
@@ -356,18 +356,22 @@ func (s *Service) SettlePending(ctx context.Context, p *Project) (SettleResult, 
 }
 
 // settleFirst settles what earlier pushes left pending before an
-// operation moves refs in the relay (SettlePending), and returns the
-// problems for the operation's report. Pending records always stay
-// recorded, so the operation goes on whatever this finds.
-func (s *Service) settleFirst(ctx context.Context, p *Project) []string {
+// operation moves refs in the relay (SettlePending). If settlement fails
+// or leaves unresolved problems (such as a box-tip lock preventing an own
+// marker's observation from being recorded, finding J-01), it returns an
+// error so the caller does not move refs and invalidate the observation.
+func (s *Service) settleFirst(ctx context.Context, p *Project) error {
 	if !p.Relay.Exists() {
 		return nil
 	}
 	res, err := s.SettlePending(ctx, p)
 	if err != nil {
-		return []string{"settling the records of an earlier push: " + printable(err.Error())}
+		return fmt.Errorf("settling the records of an earlier push: %w", err)
 	}
-	return res.Problems
+	if len(res.Problems) > 0 {
+		return fmt.Errorf("settling the records of an earlier push: %s", strings.Join(res.Problems, "; "))
+	}
+	return nil
 }
 
 // settle settles every pending marker in the relay. A record in removable
@@ -403,8 +407,9 @@ func (s *Service) settle(ctx context.Context, p *Project, removable map[string]b
 			ups = append([]RefUpdate{{Ref: record, Old: oid}}, ups...)
 		}
 		// The observation an own marker carries goes in the same
-		// transaction as the marker; should that fail (a box tip in the
-		// way), the record is confirmed without it.
+		// transaction as the marker; if that fails (e.g. a stale boxtip
+		// lock), keep the own marker pending instead of dropping the
+		// observation (finding J-01).
 		var tip []RefUpdate
 		if own && !remove && branch != "" && CheckName(branch) == nil && set.Heads[branch] == oid && set.BoxTips[branch] != oid {
 			tip = []RefUpdate{boxTipUpdate(set.BoxTips, branch, oid)}
@@ -414,8 +419,10 @@ func (s *Service) settle(ctx context.Context, p *Project, removable map[string]b
 				set.BoxTips[branch] = oid
 				res.Confirmed++
 				continue
+			} else {
+				res.Problems = append(res.Problems, fmt.Sprintf("recording the box's tip of %s (marker kept pending): %s", printableName(branch), printable(err.Error())))
+				continue
 			}
-			res.Problems = append(res.Problems, fmt.Sprintf("recording the box's tip of %s: the next bank observes it", printableName(branch)))
 		}
 		if err := p.Relay.update(ctx, ups, recordConfig); err != nil {
 			// A record that is gone leaves only its marker.
@@ -832,7 +839,9 @@ func (s *Service) FetchThrough(ctx context.Context, p *Project) (*PullResult, er
 	if !p.Relay.Exists() || p.Resolved.Upstream == "" {
 		return res, nil
 	}
-	res.Notes = append(res.Notes, s.settleFirst(ctx, p)...)
+	if err := s.settleFirst(ctx, p); err != nil {
+		return res, err
+	}
 	if err := s.fetchUpstream(ctx, p); err != nil {
 		return res, err
 	}

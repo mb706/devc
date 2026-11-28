@@ -692,13 +692,25 @@ func TestStartAndStop(t *testing.T) {
 	os.WriteFile(filepath.Join(r.p.BoxEtcDir(hello), "harness", "claude.json"), []byte("{}"), 0o644)
 	unfinished := func(what, reason string) {
 		t.Helper()
-		n := len(r.eng.Execs)
+		countStartExecs := func() int {
+			n := 0
+			for _, x := range r.eng.Execs {
+				// Background reconciliation runs `box session ps` on a timer;
+				// check that session.start ran no start/worktree command.
+				if len(x.Cmd) >= 4 && x.Cmd[1] == "box" && x.Cmd[2] == "session" && x.Cmd[3] == "ps" {
+					continue
+				}
+				n++
+			}
+			return n
+		}
+		n := countStartExecs()
 		rec := waitFinal(t, c, call(t, c, proto.MethodSessionStart, proto.StartParams{ID: newID(), Ref: "demo/hello", Harness: "claude"}).Command)
 		if rec.Outcome != proto.OutcomeRefused || !strings.Contains(rec.Detail, reason) || !strings.Contains(rec.Detail, "'devc down demo/hello' and 'devc up demo/hello'") {
 			t.Errorf("%s: %+v", what, rec)
 		}
-		if len(r.eng.Execs) != n {
-			t.Errorf("%s: %d commands ran in the box", what, len(r.eng.Execs)-n)
+		if got := countStartExecs(); got != n {
+			t.Errorf("%s: %d commands ran in the box", what, got-n)
 		}
 	}
 	if err := box.RemoveCapabilities(r.p, hello); err != nil {

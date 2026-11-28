@@ -381,8 +381,12 @@ func (w *boxWorker) serveGit(ctx context.Context, st *yamux.Stream, br *bufio.Re
 			return
 		}
 		// Records of an earlier push that nobody settled are confirmed,
-		// none deleted (findings X7 3, H2-01).
-		d.settlePush(ctx, gs, proj, "")
+		// none deleted (findings X7 3, H2-01); refuse to move refs if
+		// settlement could not finish (finding J-01).
+		if !d.settlePush(ctx, gs, proj, "") {
+			fail(proto.CodeInternal, "could not settle the records of an earlier push on %s; try again after resolving the relay issue on the host", ref)
+			return
+		}
 	}
 	call, err := gitx.ServeCall(relay, p.Service, e.cfg.Paths.RelayHooksDir(), env, nil, maxInput)
 	if err != nil {
@@ -639,7 +643,7 @@ func (d *Daemon) pushed(ctx context.Context, e *env, ref names.ProjectRef, sid, 
 // earlier push left pending and removes nothing (gitx.SettlePending,
 // finding H2-01). What cannot be settled stays pending, ignored, until the
 // next push or bank; the push is not affected.
-func (d *Daemon) settlePush(ctx context.Context, gs *gitx.Service, proj *gitx.Project, report string) {
+func (d *Daemon) settlePush(ctx context.Context, gs *gitx.Service, proj *gitx.Project, report string) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	var res gitx.SettleResult
@@ -662,11 +666,14 @@ func (d *Daemon) settlePush(ctx context.Context, gs *gitx.Service, proj *gitx.Pr
 	switch {
 	case err != nil:
 		d.log.Warn("settling a push's records; they stay pending until the next push or bank", "relay", proj.Relay.Dir, "err", err)
+		return false
 	case len(res.Problems) > 0:
 		d.log.Warn("settling a push's records", "relay", proj.Relay.Dir, "problems", res.Problems)
+		return false
 	case res.Removed > 0:
 		d.log.Info("removed the records of push updates git refused", "relay", proj.Relay.Dir, "removed", res.Removed, "confirmed", res.Confirmed)
 	}
+	return true
 }
 
 func readCapped(p string, max int64) ([]byte, error) {

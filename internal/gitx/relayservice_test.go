@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCheckUpdate(t *testing.T) {
@@ -391,5 +392,72 @@ func TestPendingAfterCrash(t *testing.T) {
 	}
 	if set, _ := w.p.Relay.RefSet(ctx); set.Heads["feature"] != c || !set.DevcTags["t1"][b] {
 		t.Errorf("after the bank: feature %s (C %s, B %s), devc tags %v", set.Heads["feature"], c, b, set.DevcTags["t1"])
+	}
+}
+
+// TestPendingJ01J02 verifies J-01 (failed boxtip update keeps the own marker
+// pending and blocks subsequent ref movement) and J-02 (a preserved refused
+// update occupying refs/devc/bank/main/<T>/<S> does not block banking main
+// at timestamp T).
+func TestPendingJ01J02(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	def, err := w.svc.InitRelay(ctx, w.p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.svc.InitBox(ctx, w.p, def); err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(w.box, "main")
+	// J-02: plant a preserved record at refs/devc/bank/main/<T>/<S> where T is now.
+	now := time.Unix(1_900_000_000, 0)
+	w.svc.Now = func() time.Time { return now }
+	head := w.git(main, "rev-parse", "HEAD")
+	if err := w.p.Relay.Update(ctx, []RefUpdate{{Ref: BankPrefix + "main/1900000000/1900000000", New: head, Old: Zero(head)}}); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(main, "j02"), []byte("1\n"), 0o644)
+	w.git(main, "add", "j02")
+	w.git(main, "commit", "-qm", "j02")
+	res, err := w.svc.Bank(ctx, w.p)
+	if err != nil {
+		t.Fatalf("bank blocked by preserved D/F bank ref (J-02): %v", err)
+	}
+	if len(res.Branches) != 1 || res.Branches[0].BankRef != BankPrefix+"main/1900000001" {
+		t.Fatalf("bank branch = %+v, want BankRef %s", res.Branches, BankPrefix+"main/1900000001")
+	}
+
+	// J-01: push new commit B with own marker, lock refs/devc/boxtip/main,
+	// and verify settlement keeps the own marker pending and Pull refuses.
+	os.WriteFile(filepath.Join(main, "j01"), []byte("B\n"), 0o644)
+	w.git(main, "add", "j01")
+	w.git(main, "commit", "-qm", "B")
+	b := w.git(main, "rev-parse", "HEAD")
+	heads := w.svc.BoxHeads(ctx, w.p)
+	w.git(main, "push", "-q", w.p.Relay.Dir, "main:refs/heads/main")
+	if _, err := w.svc.RecordUpdate(ctx, w.p, PushedRef{Old: head, New: b, Ref: "refs/heads/main"}, heads); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(w.p.Relay.Dir, "refs", "devc", "boxtip", "main.lock")
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockPath, []byte("lock"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.svc.Pull(ctx, w.p); err == nil {
+		t.Fatal("Pull succeeded despite blocked box-tip settlement (J-01)")
+	}
+	if set, _ := w.p.Relay.RefSet(ctx); len(set.PendingOwn) != 1 {
+		t.Fatalf("own marker was dropped despite failed boxtip update: %v", set.PendingOwn)
+	}
+	// Once the stale lock is gone, settlement completes and records boxtip B.
+	_ = os.Remove(lockPath)
+	if _, err := w.svc.Pull(ctx, w.p); err != nil {
+		t.Fatalf("Pull after removing lock: %v", err)
+	}
+	if set, _ := w.p.Relay.RefSet(ctx); set.BoxTips["main"] != b || len(set.PendingOwn) != 0 {
+		t.Fatalf("after recovery: boxtip=%q want %q, pendingOwn=%v", set.BoxTips["main"], b, set.PendingOwn)
 	}
 }

@@ -107,7 +107,10 @@ func testUpstream(t *testing.T) (*httptest.Server, *upstreamSeen) {
 // the request line.
 func testProxy(t *testing.T, srv *httptest.Server, s *config.Service, cred func(context.Context, string) (Credential, error), logs *[]LogEntry, needed *[]string) string {
 	t.Helper()
-	up, _ := url.Parse(srv.URL)
+	up, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	p := &Proxy{Transport: srv.Client().Transport}
 	var mu sync.Mutex
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +139,21 @@ func testProxy(t *testing.T, srv *httptest.Server, s *config.Service, cred func(
 		p.ServeHTTP(w, r.WithContext(WithRequest(r.Context(), req)))
 	}))
 	t.Cleanup(front.Close)
+	testProxyMuLock.Lock()
+	testProxyMu[front.Listener.Addr().String()] = &mu
+	testProxyMuLock.Unlock()
 	return front.Listener.Addr().String()
+}
+
+var (
+	testProxyMuLock sync.Mutex
+	testProxyMu     = map[string]*sync.Mutex{}
+)
+
+func proxyLock(addr string) *sync.Mutex {
+	testProxyMuLock.Lock()
+	defer testProxyMuLock.Unlock()
+	return testProxyMu[addr]
 }
 
 func headerService(port int) *config.Service {
@@ -239,8 +256,12 @@ func TestProxyHeaders(t *testing.T) {
 	if !strings.Contains(resp, "path=/api/a%20b") {
 		t.Errorf("normalised path:\n%s", resp)
 	}
-	if len(logs) == 0 || logs[0].Method != "GET" || logs[0].Path != "/api/echo" || logs[0].Status != 200 || logs[0].Box != "demo/hello" {
-		t.Errorf("log: %+v", logs)
+	mu := proxyLock(addr)
+	mu.Lock()
+	gotLogs := append([]LogEntry(nil), logs...)
+	mu.Unlock()
+	if len(gotLogs) == 0 || gotLogs[0].Method != "GET" || gotLogs[0].Path != "/api/echo" || gotLogs[0].Status != 200 || gotLogs[0].Box != "demo/hello" {
+		t.Errorf("log: %+v", gotLogs)
 	}
 }
 
@@ -404,10 +425,13 @@ func TestProxyCookieLogin(t *testing.T) {
 			t.Errorf("%s:\n%s", path, resp)
 		}
 	}
-	if len(needed) != 2 || !strings.Contains(needed[0], "401") || !strings.Contains(needed[1], "login page") {
-		t.Errorf("login needed: %q", needed)
+	mu := proxyLock(addr)
+	mu.Lock()
+	gotNeeded := append([]string(nil), needed...)
+	mu.Unlock()
+	if len(gotNeeded) != 2 || !strings.Contains(gotNeeded[0], "401") || !strings.Contains(gotNeeded[1], "login page") {
+		t.Errorf("login needed: %q", gotNeeded)
 	}
-	// An ordinary redirect elsewhere on the upstream is no login.
 	resp = rawExchange(t, addr, "GET /api/redirect HTTP/1.1\r\nHost: "+addr+"\r\nConnection: close\r\n\r\n")
 	if !strings.HasPrefix(resp, "HTTP/1.1 302") {
 		t.Errorf("ordinary redirect:\n%s", resp)

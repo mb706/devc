@@ -53,13 +53,14 @@ template = "pi-input-extension.ts.tmpl"
 [env]
 PI_SKIP_VERSION_CHECK = "1"
 PI_TELEMETRY = "0"
+PI_PROGRAM_STATUS = "1"
 
 [launch]
 args = ["--append-system-prompt", "/etc/pi/devc-instructions.md"]
 resume = ["--session", "{id}"]
 
 [status]
-osc7501 = false
+osc7501 = true
 
 [hooks]
 kind = ""

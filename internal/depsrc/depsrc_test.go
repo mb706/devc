@@ -699,3 +699,30 @@ func TestFetchRedirects(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverPythonHyphenatedEggInfo(t *testing.T) {
+	venv := t.TempDir()
+	site := filepath.Join(venv, "lib", "python3.11", "site-packages")
+	egg := filepath.Join(site, "python-dateutil-2.8.2-py3.11.egg-info")
+	if err := os.MkdirAll(egg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(egg, "PKG-INFO"), []byte("Metadata-Version: 2.1\nName: python-dateutil\nVersion: 2.8.2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := discoverPython(context.Background(), "python-dateutil", Env{
+		Getenv: func(k string) string {
+			if k == "VIRTUAL_ENV" {
+				return venv
+			}
+			return ""
+		},
+		Command: func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("no python") },
+	})
+	if err != nil {
+		t.Fatalf("discoverPython: %v", err)
+	}
+	if got == nil || got.Version != "2.8.2" {
+		t.Fatalf("discoverPython = %+v, want 2.8.2", got)
+	}
+}

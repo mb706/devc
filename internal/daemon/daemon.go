@@ -186,13 +186,15 @@ type Daemon struct {
 	ctx  context.Context
 	stop context.CancelFunc
 
+	reloadMu sync.Mutex
+	watchMu  sync.Mutex
+
 	mu       sync.Mutex
 	env      *env
 	stamp    string
 	boxes    map[names.ProjectRef]*boxInfo
 	windows  map[names.ProjectRef]map[string]string
 	warnings map[names.ProjectRef]*pendingWarn
-
 	hub        *hub
 	cmd        *commander
 	requests   *requestService
@@ -563,6 +565,8 @@ func configStamp(dir string) string {
 // reload loads the configuration when it changed since the last load (or
 // always with force).
 func (d *Daemon) reload(force bool) error {
+	d.reloadMu.Lock()
+	defer d.reloadMu.Unlock()
 	stamp := configStamp(d.o.Paths.ConfigDir())
 	d.mu.Lock()
 	same := stamp == d.stamp && d.env != nil
@@ -631,6 +635,8 @@ func (d *Daemon) watchLoop() {
 // table and the workers in step with them. Besides the watch loop, a
 // start command calls it to see a box the CLI has just started.
 func (d *Daemon) watchOnce(ctx context.Context) error {
+	d.watchMu.Lock()
+	defer d.watchMu.Unlock()
 	e := d.current()
 	lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -816,10 +822,13 @@ func (d *Daemon) ingest(ctx context.Context, e *env, ref names.ProjectRef) (sess
 		return session.IngestReport{}, err
 	}
 	rep, err := e.store.Ingest(ref)
-	unlock()
+	// Record warnings before releasing the ingestion lock so a concurrent
+	// journal poller or client cannot observe the newly ingested events
+	// before the warnings from the same pass are queued.
 	d.noteInvalid(ref, rep.Invalid, "")
 	d.noteRefused(ref, rep.Refused)
 	d.noteStops(ref, rep.Stops)
+	unlock()
 	if rep.Events > 0 || rep.Notes > 0 {
 		d.hub.poll(&ref)
 	}
@@ -958,6 +967,54 @@ func (d *Daemon) refresh(ctx context.Context, e *env, ref names.ProjectRef) (ses
 	return res, err
 }
 
+// maxRefreshParallel bounds concurrent project reconciliations so one slow
+// box cannot stall `devc ps` or reconcileLoop for every other project (X6 8).
+const maxRefreshParallel = 8
+
+// refreshAll refreshes refs concurrently with bounded parallelism. When
+// recordErr is true, refresh errors are recorded as warnings for the caller.
+func (d *Daemon) refreshAll(ctx context.Context, e *env, refs []names.ProjectRef, recordErr bool) {
+	if len(refs) == 0 {
+		return
+	}
+	if len(refs) == 1 {
+		if _, err := d.refresh(ctx, e, refs[0]); err != nil && ctx.Err() == nil {
+			if recordErr {
+				d.noteInvalid(refs[0], 0, err.Error())
+			} else {
+				d.log.Debug("reconciling", "ref", refs[0].String(), "err", err)
+			}
+		}
+		return
+	}
+	sem := make(chan struct{}, min(maxRefreshParallel, len(refs)))
+	var wg sync.WaitGroup
+	for _, ref := range refs {
+		if ctx.Err() != nil {
+			break
+		}
+		sem <- struct{}{}
+		wg.Add(1)
+		r := ref
+		goTask(d.log, &task{box: names.BoxName(r), what: "reconcile", end: func() {}}, func() {
+			defer func() {
+				<-sem
+				wg.Done()
+			}()
+			rctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			defer cancel()
+			if _, err := d.refresh(rctx, e, r); err != nil && ctx.Err() == nil {
+				if recordErr {
+					d.noteInvalid(r, 0, err.Error())
+				} else {
+					d.log.Debug("reconciling", "ref", r.String(), "err", err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
 // reconcileLoop reconciles every project with a running box or open
 // sessions (C04's lost sessions).
 func (d *Daemon) reconcileLoop() {
@@ -971,19 +1028,13 @@ func (d *Daemon) reconcileLoop() {
 		}
 		e := d.current()
 		open := d.hub.openRefs()
+		var due []names.ProjectRef
 		for _, ref := range e.refs {
-			if d.ctx.Err() != nil {
-				return
+			if d.boxState(ref) == "running" || open[ref] {
+				due = append(due, ref)
 			}
-			if d.boxState(ref) != "running" && !open[ref] {
-				continue
-			}
-			ctx, cancel := context.WithTimeout(d.ctx, 2*time.Minute)
-			if _, err := d.refresh(ctx, e, ref); err != nil && d.ctx.Err() == nil {
-				d.log.Debug("reconciling", "ref", ref.String(), "err", err)
-			}
-			cancel()
 		}
+		d.refreshAll(d.ctx, e, due, false)
 	}
 }
 

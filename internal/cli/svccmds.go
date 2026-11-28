@@ -203,7 +203,8 @@ func newServiceLoginCmds(a *app) []*cobra.Command {
 				return fmt.Errorf("the definition of %s/%s has problems; run 'devc config check'", s.Realm, s.Name)
 			}
 			l := &svclogin.Login{Engine: e.eng, Store: secrets.NewFileStore(e.cfg.Paths), Paths: e.cfg.Paths,
-				SecurityOpts: e.auxSecurityOpts(), ContextDir: filepath.Join(e.cfg.Paths.CacheDir(), "aux", "installer"), Out: a.stderr}
+				SecurityOpts: e.auxSecurityOpts(), ContextDir: filepath.Join(e.cfg.Paths.CacheDir(), "aux", "installer"),
+				AllowPersistent: a.getenv(secrets.EnvAllowPersistent) == "1", Out: a.stderr}
 			ctx, cancel := context.WithTimeout(cmd.Context(), svclogin.LoginTimeout+2*time.Minute)
 			defer cancel()
 			res, err := l.Run(ctx, s)

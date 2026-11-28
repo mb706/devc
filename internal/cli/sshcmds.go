@@ -126,6 +126,7 @@ func newSSHCmd(a *app) *cobra.Command {
 			}
 			code, err := a.runner.Interactive(ctx, lc)
 			if err != nil {
+				_ = os.Remove(gate.HostFile(dir, host))
 				return err
 			}
 			if code != 0 || !c.Check(ctx, sock, host) {

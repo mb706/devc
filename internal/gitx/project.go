@@ -40,8 +40,8 @@ func (s *Service) InitRelay(ctx context.Context, p *Project) (string, error) {
 	}
 	// An existing relay may hold records of a push nobody settled; they
 	// are settled before the fetch moves refs (finding H2-01).
-	for _, pr := range s.settleFirst(ctx, p) {
-		s.printf("devc: %s: %s\n", p.Ref, pr)
+	if err := s.settleFirst(ctx, p); err != nil {
+		return "", err
 	}
 	def := p.Resolved.DefaultBranch
 	if p.Resolved.Upstream == "" {
@@ -199,8 +199,8 @@ func (s *Service) Adopt(ctx context.Context, p *Project, clone string) (string, 
 	if _, err := p.Relay.Create(ctx); err != nil {
 		return "", err
 	}
-	for _, pr := range s.settleFirst(ctx, p) {
-		s.printf("devc: %s: %s\n", p.Ref, pr)
+	if err := s.settleFirst(ctx, p); err != nil {
+		return "", err
 	}
 	if err := p.Relay.SetUpstream(ctx, p.Resolved.Upstream); err != nil {
 		return "", err

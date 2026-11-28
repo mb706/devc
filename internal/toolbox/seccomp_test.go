@@ -126,28 +126,30 @@ func TestSeccompSockets(t *testing.T) {
 		1<<32, 1<<32|afALG, 1<<32|2, 0xFFFFFFFF00000000|afALG, 0xFFFFFFFFFFFFFFFF)
 	for _, caps := range [][]string{nil, {"CAP_AUDIT_WRITE"}} {
 		for _, v := range values {
-			for _, proto := range []uint64{0, 9} {
+			for _, proto := range []uint64{0, 9, 1<<32 | 9, 1<<32 | 0} {
 				args := map[uint]uint64{0: v, 2: proto}
 				got := decide(t, d, "socket", args, caps, "amd64")
 				var want string
 				switch {
 				case v&0xFFFFFFFF == afALG:
 					want = actErrno + "/EAFNOSUPPORT"
+				case v&0xFFFFFFFF == afNetlink && proto&0xFFFFFFFF == netlinkAudit && len(caps) == 0:
+					want = actErrno + "/EINVAL"
 				case v > 0xFFFFFFFF:
 					want = "default"
 				case v == 40:
 					want = actErrno + "/EPERM"
-				case v == 16 && proto == 9 && len(caps) == 0:
-					want = actErrno + "/EINVAL"
+				case v == afNetlink && proto > 0xFFFFFFFF && len(caps) == 0:
+					want = "default"
 				default:
 					want = actAllow
 				}
 				if got != want {
-					t.Errorf("socket(%#x, proto %d) caps=%v: %s, want %s", v, proto, caps, got, want)
+					t.Errorf("socket(%#x, proto %#x) caps=%v: %s, want %s", v, proto, caps, got, want)
 				}
 				// Outside AF_ALG, AF_VSOCK and values with upper bits set,
 				// the base decision must be unchanged.
-				if v <= 0xFFFFFFFF && v != afALG && v != 40 {
+				if v <= 0xFFFFFFFF && proto <= 0xFFFFFFFF && v != afALG && v != 40 {
 					if bw := evaluate(b, "socket", args, caps, "amd64"); len(bw) == 0 || !slices.Contains(bw, got) {
 						t.Errorf("socket(%d, proto %d) caps=%v: base %v, derived %s", v, proto, caps, bw, got)
 					}
@@ -213,6 +215,11 @@ func TestSeccompNothingElseChanged(t *testing.T) {
 	for _, s := range b.Syscalls {
 		if a, ok := domainArg(s); ok && slices.Equal(s.Names, []string{"socket"}) && s.Action == actAllow && a.Op == opNE {
 			continue // replaced by range rules
+		}
+		if slices.Equal(s.Names, []string{"socket"}) && len(s.Args) == 2 &&
+			s.Args[0].Index == 0 && s.Args[0].Op == opEQ && s.Args[0].Value == afNetlink &&
+			s.Args[1].Index == 2 && s.Args[1].Value == netlinkAudit {
+			continue // replaced by 32-bit masked NETLINK_AUDIT rules (CVE-2026-123876)
 		}
 		if s.Action == actAllow && len(s.Args) == 0 && s.Unconditional() {
 			s.Names = slices.DeleteFunc(slices.Clone(s.Names), func(n string) bool {

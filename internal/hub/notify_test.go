@@ -257,3 +257,53 @@ func TestNotifierWatchedAfterAttempt(t *testing.T) {
 		t.Errorf("%d requests to ntfy for a state that arrived while watched", n-before)
 	}
 }
+
+// TestNotifierRateLimit verifies that a single session looping rapidly
+// cannot flood ntfy beyond notifySessionBurst within notifySessionGap (X11 3).
+func TestNotifierRateLimit(t *testing.T) {
+	oldBurst, oldGap, oldTick := notifySessionBurst, notifySessionGap, notifyRetryTick
+	notifySessionBurst, notifySessionGap, notifyRetryTick = 2, time.Minute, 50*time.Millisecond
+	t.Cleanup(func() { notifySessionBurst, notifySessionGap, notifyRetryTick = oldBurst, oldGap, oldTick })
+
+	h := newTestHub(t, "hub.test")
+	mach := h.issue(RoleMachine, "m1")
+	dev := h.issue(RoleDevice, "phone")
+	ntfy := newFakeNtfy(t)
+	writeHubConfig(t, h.dir, "[ntfy]\nurl = \""+ntfy.srv.URL+"\"\ntopic = \"devc-test\"\n")
+	addr, _, stop := startHub(t, h)
+	defer stop()
+	api := newAPIClient(t, addr, dev)
+	m := newFakeMachine(t)
+	s1 := testSID(1)
+	m.add(s1, proto.TypeSessionStart, proto.SessionStart{Harness: "fake"})
+	conn := m.connect(addr, mach)
+	defer conn.Close()
+	waitFor(t, "replay", func() bool { return api.detail(s1, "").Session.LastSeq == 1 })
+	if err := conn.Call(context.Background(), proto.MethodHubRole, proto.HubRole{Notifier: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	posts := func() int {
+		n := 0
+		for _, r := range ntfy.requests() {
+			if r.method == "POST" {
+				n++
+			}
+		}
+		return n
+	}
+	// Trigger 4 distinct blocked/question states in rapid succession on the same session.
+	for i := 1; i <= 4; i++ {
+		m.notify(m.add(s1, proto.TypeQuestion, proto.Question{ID: "q" + string(rune('0'+i)), Text: "loop?"}))
+		m.notify(m.add(s1, proto.TypeState, proto.State{State: proto.StateBlocked, Kind: "question"}))
+		if i <= 2 {
+			want := i
+			waitFor(t, "burst publish", func() bool { return posts() == want })
+		} else {
+			time.Sleep(80 * time.Millisecond)
+		}
+	}
+	time.Sleep(250 * time.Millisecond)
+	if got := posts(); got != 2 {
+		t.Fatalf("published %d notifications during rate-limit window, want 2", got)
+	}
+}

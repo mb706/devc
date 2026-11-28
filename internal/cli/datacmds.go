@@ -170,7 +170,11 @@ func newDataCmds(a *app) []*cobra.Command {
 				}
 				a.printSkipped(res.Skipped)
 				if res.Already {
-					fmt.Fprintf(a.stdout, "%s is sealed already\n", proto.Printable(rel))
+					if sealContent {
+						fmt.Fprintf(a.stdout, "%s is sealed already (content hash recorded in the data manifest)\n", proto.Printable(rel))
+					} else {
+						fmt.Fprintf(a.stdout, "%s is sealed already\n", proto.Printable(rel))
+					}
 					return nil
 				}
 				fmt.Fprintf(a.stdout, "sealed %s: %s, %s\n", proto.Printable(rel), plural(res.Files, "file", "files"), humanSize(res.Size))

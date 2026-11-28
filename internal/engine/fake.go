@@ -159,6 +159,13 @@ func (f *Fake) Inspect(_ context.Context, name string) (ContainerInfo, error) {
 	return ci, nil
 }
 
+// SetContainer stores ci under name safely while concurrent Inspect/Ps run.
+func (f *Fake) SetContainer(name string, ci ContainerInfo) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Containers[name] = ci
+}
+
 // Exists implements Engine.
 func (f *Fake) Exists(_ context.Context, name string) (bool, error) {
 	f.mu.Lock()

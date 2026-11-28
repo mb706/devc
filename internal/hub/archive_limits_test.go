@@ -240,9 +240,14 @@ func TestArchiveClasses(t *testing.T) {
 	h := newTestHub(t, "hub.test")
 	m1 := h.issue(RoleMachine, "m1")
 	p := newProxyServer(t, h)
-	// Wednesday 10:00 UTC.
+	// A Wednesday 10:00 UTC within the newly issued certificate's validity.
+	base := time.Now().UTC().Truncate(24 * time.Hour).AddDate(0, 0, 1)
+	for base.Weekday() != time.Wednesday {
+		base = base.AddDate(0, 0, 1)
+	}
+	wed := time.Date(base.Year(), base.Month(), base.Day(), 10, 0, 0, 0, time.UTC)
 	p.mu.Lock()
-	p.at = time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
+	p.at = wed
 	p.mu.Unlock()
 	entries := func() map[string]archive.Entry {
 		idx, err := ArchiveIndex(context.Background(), Layout{Dir: h.dir}, "m1", "demo", "", 1000)
@@ -330,7 +335,7 @@ func TestArchiveClasses(t *testing.T) {
 		}
 		last = *e.Completed
 	}
-	if c := es[db].Completed; c == nil || !c.Equal(time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)) {
+	if c := es[db].Completed; c == nil || !c.Equal(wed) {
 		t.Errorf("generation 0 completed at %v", c)
 	}
 	// The clock steps back a day: nothing is dropped, and new times do

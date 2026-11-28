@@ -128,9 +128,7 @@ func (m *termManager) count(c *proto.Conn) (mine, all int) {
 }
 
 // open serves terminal.open: a live session's window in a running box,
-// observed or (when config.toml allows) controlled. The stream limits are
-// checked before the window's size is read and not again when the stream
-// is added, so opens running at the same time can all pass them.
+// observed or (when config.toml allows) controlled.
 func (m *termManager) open(ctx context.Context, c *proto.Conn, params json.RawMessage) (any, error) {
 	d := m.d
 	var p proto.TerminalOpenParams
@@ -205,6 +203,19 @@ func (m *termManager) open(ctx context.Context, c *proto.Conn, params json.RawMe
 		ptmx.Close()
 		tty.Close()
 		return nil, proto.Errorf(proto.CodeRefused, "the stream id is in use")
+	}
+	mine := 0
+	for _, cur := range m.streams {
+		if cur.conn == c {
+			mine++
+		}
+	}
+	if mine >= termPerConn || len(m.streams) >= termTotal {
+		m.mu.Unlock()
+		cancel()
+		ptmx.Close()
+		tty.Close()
+		return nil, proto.Errorf(proto.CodeBusy, "too many terminals are open")
 	}
 	m.streams[p.Stream] = st
 	m.mu.Unlock()

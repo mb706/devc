@@ -332,6 +332,10 @@ var (
 	notifyRetryBase = 30 * time.Second
 	notifyRetryMax  = 15 * time.Minute
 	clearMaxAge     = 7 * 24 * time.Hour
+	// notifySessionGap bounds how often one session may publish to ntfy
+	// after bursting notifySessionBurst notifications (X11 3).
+	notifySessionBurst = 3
+	notifySessionGap   = 30 * time.Second
 )
 
 // metaNotifyPos is the change ID the notifier has looked at.
@@ -353,13 +357,15 @@ type notifier struct {
 	s *Server
 	c *ntfyClient
 	// rows are the records by session and key; last is each session's
-	// current key (for "not news").
-	rows map[SessionKey]map[string]*NoteState
-	last map[SessionKey]string
+	// current key (for "not news"); recent tracks recent publish times per
+	// session to rate-limit looping boxes without starving other sessions.
+	rows   map[SessionKey]map[string]*NoteState
+	last   map[SessionKey]string
+	recent map[SessionKey][]time.Time
 }
 
 func newNotifier(s *Server, cfg *NtfyConfig) *notifier {
-	n := &notifier{s: s, rows: map[SessionKey]map[string]*NoteState{}, last: map[SessionKey]string{}}
+	n := &notifier{s: s, rows: map[SessionKey]map[string]*NoteState{}, last: map[SessionKey]string{}, recent: map[SessionKey][]time.Time{}}
 	if cfg != nil {
 		n.c = newNtfyClient(*cfg)
 	}
@@ -727,6 +733,12 @@ func (n *notifier) publish(ctx context.Context, r *NoteState, sum *SessionSummar
 		return
 	}
 	now := n.s.now()
+	if wait := n.sessionWait(k, now); wait > 0 {
+		r.NextAt = now.Add(wait)
+		n.put(r)
+		n.s.log.Debug("notification delayed by per-session rate limit", "machine", k.Machine, "session", k.Session, "wait", wait)
+		return
+	}
 	fail := func(what string, err error) {
 		r.Tries++
 		r.NextAt = now.Add(backoff(r.Tries))
@@ -766,9 +778,42 @@ func (n *notifier) publish(ctx context.Context, r *NoteState, sum *SessionSummar
 		n.s.log.Warn("notifications: publishing failed; it is retried", "machine", k.Machine, "session", k.Session, "tries", r.Tries, "err", err)
 		return
 	}
+	n.notePublished(k, now)
 	r.State, r.Tries = NoteSent, 0
 	n.put(r)
 	n.s.log.Info("notification published", "machine", k.Machine, "session", k.Session, "section", sum.Section, "buttons", len(tokens))
+}
+
+// sessionWait reports how long k must wait before publishing another
+// notification, allowing notifySessionBurst publishes per notifySessionGap.
+func (n *notifier) sessionWait(k SessionKey, now time.Time) time.Duration {
+	if notifySessionGap <= 0 || notifySessionBurst <= 0 {
+		return 0
+	}
+	cutoff := now.Add(-notifySessionGap)
+	ts := n.recent[k]
+	keep := ts[:0]
+	for _, t := range ts {
+		if t.After(cutoff) {
+			keep = append(keep, t)
+		}
+	}
+	if len(keep) == 0 {
+		delete(n.recent, k)
+		return 0
+	}
+	n.recent[k] = keep
+	if len(keep) < notifySessionBurst {
+		return 0
+	}
+	return keep[0].Add(notifySessionGap).Sub(now)
+}
+
+func (n *notifier) notePublished(k SessionKey, now time.Time) {
+	if notifySessionGap <= 0 || notifySessionBurst <= 0 {
+		return
+	}
+	n.recent[k] = append(n.recent[k], now)
 }
 
 // clear clears a cleared record's message at ntfy; the record goes when

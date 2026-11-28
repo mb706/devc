@@ -65,6 +65,7 @@ func newDoctorCmd(a *app) *cobra.Command {
 			name, uid := currentUser(a.getenv)
 			eng := a.engine(c)
 			h := doctor.NewHost(a.runner, eng, name, uid, c.Paths.ProjectsRoot(), c.Paths.StateDir())
+			h.GID = os.Getgid()
 			h.Getenv = a.getenv
 			h.HelperRootfs = tb.HelperRootfs()
 			h.AuxSecurityOpts = tb.AuxSecurityOpts(selinuxDisabled(c))

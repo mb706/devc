@@ -164,6 +164,11 @@ func (a *app) netAllow(parent context.Context, target string, refArgs []string, 
 	}
 	ctx, cancel := context.WithTimeout(parent, netTimeout)
 	defer cancel()
+	unlock, err := e.mgr.Lock(ctx, ref)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	level, running, err := e.mgr.RunningLevel(ctx, ref)
 	if err != nil {
 		return err
@@ -207,11 +212,6 @@ func (a *app) netAllow(parent context.Context, target string, refArgs []string, 
 			return fmt.Errorf("%s is at network level %s, which reaches everything already", ref, level)
 		}
 	}
-	unlock, err := e.mgr.Lock(ctx, ref)
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	file := e.cfg.Paths.BoxNetExceptionsFile(ref)
 	old, err := netpolicy.ReadExceptions(file)
 	if err != nil {

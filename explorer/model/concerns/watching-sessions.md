@@ -59,12 +59,12 @@ refs = ["internal/proto.SessionView.Apply", "internal/daemon.Daemon.apiSeen"]
 tests = ["internal/proto.TestTurnsAndSeen"]
 
 [[invariant]]
-text = "Nothing in this concern writes into a session except a control-mode terminal; everything else reads."
-refs = ["internal/daemon.termManager.input"]
+text = "Nothing in this concern writes into a session except `devc attach`, a control-mode terminal, and `devc seen` (which records a seen event in the journal); everything else reads."
+refs = ["internal/daemon.termManager.input", "internal/daemon.Daemon.apiSeen"]
 +++
 ## What it is for
 
-The user wants to see what sessions do: a list with what each waits for, the events of one, a list that stays current, and the harness's own screen, at the terminal or in the web app. All of it reads, except a terminal the user opened to type in. What a box wrote is shown only after it is made safe for a terminal.
+The user wants to see what sessions do: a list with what each waits for, the events of one, a list that stays current, and the harness's own screen, at the terminal or in the web app. Everything reads except attaching interactively (`devc attach`), a terminal the user opened in control mode to type in, and marking turns as seen (`devc seen`). What a box wrote is shown only after it is made safe for a terminal.
 
 ## How it works
 

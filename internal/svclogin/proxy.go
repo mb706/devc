@@ -84,8 +84,10 @@ func requestFrom(ctx context.Context) *Request {
 type Proxy struct {
 	// Transport reaches the upstreams.
 	Transport http.RoundTripper
+	// TempDir holds temporary files for large chunked request bodies
+	// (os.TempDir when empty).
+	TempDir string
 }
-
 // MinCredential is the shortest credential part devc accepts (finding
 // D2-07). Every accepted part is scrubbed from responses; a shorter value
 // could not be scrubbed without garbling ordinary headers, so it is
@@ -129,14 +131,17 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusRequestEntityTooLarge, fmt.Sprintf("devc service %s: the request body is larger than limits.max_body (%s)", s.Name, s.Limits.MaxBody))
 		return
 	}
+	// One timeout covers reading a chunked body and the upstream exchange
+	// together, matching the stream's deadline.
+	deadline := time.Now().Add(s.TimeoutDuration())
 	// A body without a declared length is read whole, through the limit,
 	// before the credential is fetched and anything goes to the upstream
 	// (finding G4-15): one over the limit never reaches it. A declared
 	// length is enforced by the server's reader, which stops there.
 	if r.ContentLength < 0 && r.Body != nil && r.Body != http.NoBody {
 		rc := http.NewResponseController(w)
-		_ = rc.SetReadDeadline(time.Now().Add(s.TimeoutDuration()))
-		body, n, err := readBody(r.Body, maxBody)
+		_ = rc.SetReadDeadline(deadline)
+		body, n, err := readBody(r.Body, maxBody, p.TempDir)
 		_ = rc.SetReadDeadline(time.Time{})
 		var mbe *http.MaxBytesError
 		switch {
@@ -153,7 +158,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.NoBody
 		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.TimeoutDuration())
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 	cred, err := req.Credential(ctx, req.Head.Path)
 	if err != nil {
@@ -206,7 +211,7 @@ var bodyMemory int64 = 1 << 20
 // up to bodyMemory in memory, a longer one in a temporary file that is
 // removed at once (only the open descriptor keeps it). The caller closes
 // what it returns.
-func readBody(body io.Reader, max int64) (io.ReadCloser, int64, error) {
+func readBody(body io.Reader, max int64, tempDir string) (io.ReadCloser, int64, error) {
 	limited := &io.LimitedReader{R: body, N: max + 1}
 	var buf bytes.Buffer
 	n, err := io.CopyN(&buf, limited, min(bodyMemory, max)+1)
@@ -218,7 +223,10 @@ func readBody(body io.Reader, max int64) (io.ReadCloser, int64, error) {
 	case n > max:
 		return nil, 0, &http.MaxBytesError{Limit: max}
 	}
-	f, err := os.CreateTemp("", "devc-service-body-*")
+	if tempDir != "" {
+		_ = os.MkdirAll(tempDir, 0o700)
+	}
+	f, err := os.CreateTemp(tempDir, "devc-service-body-*")
 	if err != nil {
 		return nil, 0, err
 	}

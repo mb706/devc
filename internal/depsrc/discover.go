@@ -327,8 +327,7 @@ func discoverPython(ctx context.Context, name string, e Env) (*Installed, error)
 			// <name>-<version>.dist-info; the name part is a cheap filter,
 			// the metadata decides.
 			base := strings.TrimSuffix(strings.TrimSuffix(n, ".dist-info"), ".egg-info")
-			i := strings.Index(base, "-")
-			if i <= 0 || NormalizePyPI(base[:i]) != want {
+			if !pythonMetaMatches(base, want) {
 				continue
 			}
 			file := filepath.Join(dir, n, meta)
@@ -344,6 +343,18 @@ func discoverPython(ctx context.Context, name string, e Env) (*Installed, error)
 		}
 	}
 	return nil, nil
+}
+
+// pythonMetaMatches reports whether a .dist-info or .egg-info base name
+// ("<name>-<version>" or "<name>-<version>-py3.11") can belong to the
+// normalised package name want, handling hyphens inside .egg-info names.
+func pythonMetaMatches(base, want string) bool {
+	for i := range len(base) {
+		if base[i] == '-' && i > 0 && NormalizePyPI(base[:i]) == want {
+			return true
+		}
+	}
+	return false
 }
 
 // parseHeaders reads the RFC 822 header block of a Python metadata file.

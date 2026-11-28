@@ -327,7 +327,16 @@ func TestDaemon(t *testing.T) {
 	// Invalid spool lines are reported once, to the next client that asks.
 	r.spool(sid, "garbage\n", spoolLine(sid, proto.TypeMessage, proto.Message{Text: "hi"}))
 	col.waitFor(t, "caught_up", "demo/hello "+sid+" 1", "demo/hello "+sid+" 2", "demo/hello "+sid+" 3")
-	res, _ = c.Sessions(context.Background(), proto.SessionsListParams{Project: "hello"})
+	// journalLoop may publish event 3 before Ingest finishes saveOffsets and
+	// noteInvalid; poll briefly so we test the warning delivery deterministically.
+	warnDeadline := time.Now().Add(5 * time.Second)
+	for {
+		res, _ = c.Sessions(context.Background(), proto.SessionsListParams{Project: "hello"})
+		if len(res.Warnings) > 0 || time.Now().After(warnDeadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if len(res.Warnings) != 1 || res.Warnings[0].Text != "1 invalid spool line(s) ignored" {
 		t.Errorf("warnings: %+v", res.Warnings)
 	}
@@ -355,12 +364,11 @@ func TestDaemon(t *testing.T) {
 	if last := col.get()[4]; last != "demo/hello "+sid+" 4" {
 		t.Errorf("after the box stopped: %q", col.get())
 	}
+	r.waitChannel(c, proto.ChannelNone)
 	res, _ = c.Sessions(context.Background(), proto.SessionsListParams{})
 	if len(res.Sessions) != 1 || res.Sessions[0].EndReason != "lost" || res.Sessions[0].BoxState != "stopped" {
 		t.Errorf("after the box stopped: %+v", res.Sessions)
 	}
-	r.waitChannel(c, proto.ChannelNone)
-
 	// daemon.stop.
 	if err := c.Call(context.Background(), proto.MethodDaemonStop, nil, nil); err != nil {
 		t.Fatal(err)

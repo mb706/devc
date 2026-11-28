@@ -58,9 +58,9 @@ refs = ["internal/netpolicy.Admission.Acquire", "internal/netpolicy.Forwarder.Se
 tests = ["internal/netpolicy.TestForwarderAdmission"]
 
 [[invariant]]
-text = "A forwarded connection's dial process ends at most 10 s after its client's side ended, whatever the box's side does, and gives its place back; a client that stays connected keeps its connection."
-refs = ["internal/netpolicy.Forwarder.relay", "internal/netpolicy.Forwarder.endAfterClient", "internal/netpolicy.clientGone"]
-tests = ["internal/boxside.TestForwardClientGone"]
+text = "A forwarded connection's dial process ends at most 10 s after its client hangs up or goes idle following a FIN, whatever the box's side does, and gives its place back; a client that stays connected or keeps receiving a streaming response after half-closing keeps its connection."
+refs = ["internal/netpolicy.Forwarder.relay", "internal/netpolicy.Forwarder.endAfterClient", "internal/netpolicy.clientState"]
+tests = ["internal/boxside.TestForwardClientGone", "internal/boxside.TestForwardHalfCloseStreaming"]
 
 [[invariant]]
 text = "The router routes only to a port listed in the project's box.ports or forwarded now, of the running box of a configured project."

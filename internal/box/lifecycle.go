@@ -328,6 +328,10 @@ func (m *Manager) up(ctx context.Context, ref names.ProjectRef, o UpOptions) err
 		if err := m.Engine.Stop(ctx, name, 10*time.Second); err != nil {
 			return fmt.Errorf("stopping %s: %w", name, err)
 		}
+		m.afterStop(ctx, ref, true)
+		if err := m.cleanup(ctx, ref); err != nil {
+			return err
+		}
 		return m.startStopped(ctx, pl)
 	case ci.State.Running:
 		// This command did not start the container, so it writes nothing

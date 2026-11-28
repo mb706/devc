@@ -364,6 +364,32 @@ func endedLongAgo(file string, cutoff time.Time) bool {
 	return json.Unmarshal(buf, &e) == nil && e.Type == proto.TypeSessionEnd
 }
 
+// endedAtTail reports cheaply whether a journal's last line is session.end,
+// avoiding a full-file scan for ended sessions during reconciliation.
+func endedAtTail(file string) bool {
+	f, err := os.Open(file)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Size() == 0 {
+		return false
+	}
+	size := fi.Size()
+	n := min(int64(maxJournalLine), size)
+	buf := make([]byte, n)
+	if _, err := f.ReadAt(buf, size-n); err != nil && !errors.Is(err, io.EOF) {
+		return false
+	}
+	buf = bytes.TrimRight(buf, "\n")
+	if i := bytes.LastIndexByte(buf, '\n'); i >= 0 {
+		buf = buf[i+1:]
+	}
+	var e proto.Event
+	return json.Unmarshal(buf, &e) == nil && e.Type == proto.TypeSessionEnd
+}
+
 // Sessions returns the summaries of a project's sessions, oldest first.
 // With since set, sessions that ended before it are left out.
 func Sessions(p *paths.Paths, ref names.ProjectRef, since time.Time) ([]Summary, error) {

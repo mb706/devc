@@ -274,7 +274,11 @@ func (p *Podman) Start(ctx context.Context, name string) error { return p.simple
 
 // Stop implements Engine.
 func (p *Podman) Stop(ctx context.Context, name string, timeout time.Duration) error {
-	return p.simple(ctx, "stop", name, "--time", strconv.Itoa(int(timeout/time.Second)))
+	secs := int(timeout / time.Second)
+	if timeout > 0 && secs == 0 {
+		secs = 1
+	}
+	return p.simple(ctx, "stop", name, "--time", strconv.Itoa(secs))
 }
 
 // Remove implements Engine.

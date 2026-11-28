@@ -49,8 +49,11 @@ func SelfTest(info *Info, probe func(name string) (string, error)) []Check {
 		add("capabilities", false, "reading /proc/self/status: %v", err)
 		add("no-new-privileges", false, "reading /proc/self/status: %v", err)
 	} else {
-		eff, bnd := status["CapEff"], status["CapBnd"]
-		add("capabilities", isZeroHex(eff), "CapEff %s, CapPrm %s, CapBnd %s", eff, status["CapPrm"], bnd)
+		eff, prm, bnd := status["CapEff"], status["CapPrm"], status["CapBnd"]
+		inh, amb := status["CapInh"], status["CapAmb"]
+		capsOK := isZeroHex(eff) && isZeroHex(prm) && isZeroHex(bnd) &&
+			(inh == "" || isZeroHex(inh)) && (amb == "" || isZeroHex(amb))
+		add("capabilities", capsOK, "CapEff %s, CapPrm %s, CapBnd %s", eff, prm, bnd)
 		add("no-new-privileges", status["NoNewPrivs"] == "1", "NoNewPrivs %s", status["NoNewPrivs"])
 	}
 

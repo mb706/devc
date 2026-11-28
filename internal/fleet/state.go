@@ -59,7 +59,15 @@ type FileState struct {
 	Ino   uint64 `json:"ino"`
 	MTime int64  `json:"mtime"`
 	Mode  uint32 `json:"mode,omitempty"`
-	Hash  string `json:"hash,omitempty"`
+	Hash string `json:"hash,omitempty"`
+	// HashState is the marshaled SHA-256 internal state at Sent bytes for
+	// host-written append-only files, allowing O(delta) incremental hashing
+	// instead of O(N^2) prefix re-hashing on every append. HeadSample and
+	// TailSample hold up to 64 bytes at offset 0 and Sent-64 to spot-check
+	// in-place O_TRUNC+write rewrites without re-reading the whole file.
+	HashState  []byte `json:"hash_state,omitempty"`
+	HeadSample []byte `json:"head_sample,omitempty"`
+	TailSample []byte `json:"tail_sample,omitempty"`
 	// Committed is the length at which the hub last marked this generation
 	// complete (-1: not yet).
 	Committed int64 `json:"committed"`

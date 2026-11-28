@@ -267,7 +267,10 @@ func (s *Service) Bank(ctx context.Context, p *Project) (*BankResult, error) {
 	// Records an update hook left for a push nobody settled (the daemon
 	// ended before it settled) are confirmed first, before the bank moves
 	// a ref (findings X7 3, H2-01).
-	res.Problems = append(res.Problems, s.settleFirst(ctx, p)...)
+	if err := s.settleFirst(ctx, p); err != nil {
+		res.Problems = append(res.Problems, err.Error())
+		return res, &NotPreservedError{Ref: p.Ref.String(), All: true, Cause: err}
+	}
 
 	np := &NotPreservedError{Ref: p.Ref.String(), Worktrees: map[string]string{}, Branches: map[string]string{}}
 	fail := func(cause error) (*BankResult, error) {
@@ -347,10 +350,11 @@ func (s *Service) Bank(ctx context.Context, p *Project) (*BankResult, error) {
 		Branches: set.InBranches, WIP: set.InWIP, Tags: set.InTags,
 		Heads: set.Heads, LastBank: set.LastBank, LastSnap: set.LastSnap, NewestTag: set.NewestTag,
 		DevcTags: set.DevcTags, UpstreamTags: set.UpstreamTags, Protected: p.Resolved.Git.Protected,
-		BoxTips:      set.BoxTips,
-		Now:          s.now().Unix(),
-		SameSnapshot: s.sameSnapshot(ctx, p, set),
-		CheckBranch:  func(b string) error { return p.Relay.CheckRefFormat(ctx, b) },
+		BoxTips:          set.BoxTips,
+		OccupiedBankRefs: set.BankRefs,
+		Now:              s.now().Unix(),
+		SameSnapshot:     s.sameSnapshot(ctx, p, set),
+		CheckBranch:      func(b string) error { return p.Relay.CheckRefFormat(ctx, b) },
 	})
 	res.Skipped = append(res.Skipped, plan.Skipped...)
 	heads := map[string]string{}

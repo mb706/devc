@@ -185,9 +185,15 @@ func newSecretFleetCmds(a *app) []*cobra.Command {
 				return err
 			}
 			defer clear(pw)
-			vals, _, err := fleet.OpenSecrets(&rec.Sealed, realm, pw)
+			vals, set, err := fleet.OpenSecrets(&rec.Sealed, realm, pw)
 			if err != nil {
 				return err
+			}
+			if machine != "" && set.Machine != machine {
+				return fmt.Errorf("the hub answered with a secrets bundle authenticated as machine %q, not %q", set.Machine, machine)
+			}
+			if rec.Machine != "" && set.Machine != rec.Machine {
+				fmt.Fprintf(a.stderr, "devc: warning: hub metadata says machine %q, authenticated bundle says %q\n", rec.Machine, set.Machine)
 			}
 			store := secrets.NewFileStore(c.Paths)
 			var added, same, kept, replaced int
@@ -213,7 +219,7 @@ func newSecretFleetCmds(a *app) []*cobra.Command {
 				}
 			}
 			fmt.Fprintf(a.stdout, "secrets of realm %s from machine %s (version %d, %s): %d added, %d unchanged, %d replaced, %d kept\n",
-				realm, rec.Machine, rec.Version, rec.Created.Local().Format("2006-01-02 15:04"), added, same, replaced, kept)
+				realm, set.Machine, rec.Version, set.Created.Local().Format("2006-01-02 15:04"), added, same, replaced, kept)
 			return nil
 		},
 	}
@@ -705,9 +711,10 @@ func newHubArchiveCmd(a *app, dirFlag *string) *cobra.Command {
 	prune := &cobra.Command{
 		Use:   "prune --machine <name> --before <date> [--dry-run] [--yes]",
 		Short: "Delete a machine's archived files last written before a date",
-		Long: "The only way anything leaves the archive. Deletes, from one machine's archive, the files last written " +
-			"before the date (YYYY-MM-DD, or an RFC 3339 time) and the bundles and ref logs of repositories whose " +
-			"newest bundle and ref log are older (a bundle is useless without those before it).",
+		Long: "Delete, from one machine's archive, the files last written before the date (YYYY-MM-DD, or an RFC 3339 time) " +
+			"and the bundles and ref logs of repositories whose newest bundle and ref log are older (a bundle is useless " +
+			"without those before it). Mutable file generations are also pruned automatically by retention and old secrets " +
+			"bundles beyond the newest ten are removed on upload.",
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !names.Valid(machine) {

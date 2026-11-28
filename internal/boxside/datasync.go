@@ -544,6 +544,9 @@ func (w *DataWorker) pullIn(req DataRequest, res *DataResult) error {
 		copier: &copier{w: w, uid: w.BoxUID, gid: w.BoxGID, clone: true, fileMode: keep, dirMode: keep}}
 	defer func() {
 		if pi.entry != nil {
+			if len(pi.moved) > 0 {
+				_ = w.writeMeta(pi.entry, TrashMeta{V: 1, ID: pi.trashID, Time: req.Time, Reason: "pull", Paths: append([]string(nil), pi.moved...)})
+			}
 			pi.entry.Close()
 		}
 	}()
@@ -575,6 +578,11 @@ func (w *DataWorker) pullIn(req DataRequest, res *DataResult) error {
 			if err != nil {
 				return err
 			}
+		}
+	}
+	if pi.entry != nil && len(pi.moved) > 0 {
+		if err := w.writeMeta(pi.entry, TrashMeta{V: 1, ID: pi.trashID, Time: req.Time, Reason: "pull", Paths: append([]string(nil), pi.moved...)}); err != nil {
+			return err
 		}
 	}
 	res.TrashID, res.Displaced, res.Same = pi.trashID, pi.moved, pi.same
@@ -847,7 +855,7 @@ func (pi *puller) displace(dst *safefs.Dir, name, rel string) error {
 		return err
 	}
 	pi.moved = append(pi.moved, rel)
-	return pi.w.writeMeta(pi.entry, TrashMeta{V: 1, ID: pi.trashID, Time: pi.req.Time, Reason: "pull", Paths: append([]string(nil), pi.moved...)})
+	return nil
 }
 
 // --- push-stage and push-unstage ---

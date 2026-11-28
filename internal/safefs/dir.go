@@ -228,7 +228,12 @@ func (d *Dir) OpenFile(name string, flags int, mode uint32) (*os.File, error) {
 	}
 	// Writes must not block on a regular file; clear O_NONBLOCK again so
 	// that copy loops behave normally.
-	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFL, flags&^unix.O_NONBLOCK&(unix.O_APPEND|unix.O_NOATIME)); err != nil {
+	cur, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+	if err != nil {
+		unix.Close(fd)
+		return nil, d.pathErr("open", name, err)
+	}
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFL, cur&^unix.O_NONBLOCK); err != nil {
 		unix.Close(fd)
 		return nil, d.pathErr("open", name, err)
 	}

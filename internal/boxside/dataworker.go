@@ -57,7 +57,7 @@ func NewDataWorker() *DataWorker {
 const (
 	maxTreeDepth   = 2048
 	maxReported    = 1000
-	maxMetaSize    = 1 << 20
+	maxMetaSize    = 64 << 20
 	maxSealsSize   = 16 << 20
 	maxRequestSize = 1 << 20
 )
@@ -931,23 +931,37 @@ func (w *DataWorker) trashRestore(req DataRequest, res *DataResult) error {
 		}
 	}
 	structural := func(rel string) bool { return req.Layout.Classify(rel).Structural() }
-	for _, p := range meta.Paths {
+	restored := 0
+	for i, p := range meta.Paths {
 		dir, base := splitRel(p)
 		src, err := walkFrom(payload, dir)
 		if err != nil {
+			if restored > 0 {
+				meta.Paths = slices.Clone(meta.Paths[i:])
+				_ = w.writeMeta(entry, meta)
+			}
 			return err
 		}
 		dst, err := w.mkdirOwned(root, dir, structural)
 		if err != nil {
 			src.Close()
+			if restored > 0 {
+				meta.Paths = slices.Clone(meta.Paths[i:])
+				_ = w.writeMeta(entry, meta)
+			}
 			return err
 		}
 		err = src.Rename(base, dst, base)
 		src.Close()
 		dst.Close()
 		if err != nil {
+			if restored > 0 {
+				meta.Paths = slices.Clone(meta.Paths[i:])
+				_ = w.writeMeta(entry, meta)
+			}
 			return err
 		}
+		restored++
 		res.Paths = append(res.Paths, p)
 	}
 	return trash.RemoveAll(id)
@@ -1163,9 +1177,22 @@ func readSeals(devc *safefs.Dir) ([]SealRecord, error) {
 		return nil, err
 	}
 	defer f.Close()
+	// Keep the newest maxSealsSize bytes when the log grows past the cap,
+	// skipping any partial first line.
+	trimmed := false
+	if fi, err := f.Stat(); err == nil && fi.Size() > maxSealsSize {
+		if _, err := f.Seek(fi.Size()-maxSealsSize, io.SeekStart); err == nil {
+			trimmed = true
+		}
+	}
 	b, err := io.ReadAll(io.LimitReader(f, maxSealsSize))
 	if err != nil {
 		return nil, err
+	}
+	if trimmed {
+		if i := bytes.IndexByte(b, '\n'); i >= 0 {
+			b = b[i+1:]
+		}
 	}
 	var out []SealRecord
 	for _, line := range bytes.Split(b, []byte("\n")) {
@@ -1441,9 +1468,11 @@ func (w *DataWorker) reflinkSave(req DataRequest, res *DataResult) error {
 		res.Digests = []EntryDigest{d}
 	}
 	if err := pd.Chown(w.VaultUID, w.VaultGID); err != nil {
+		_ = sp.RemoveAll(partial)
 		return err
 	}
 	if err := pd.Chmod(modeSealDir); err != nil {
+		_ = sp.RemoveAll(partial)
 		return err
 	}
 	if err := w.writeModes(sp, req.Savepoint, modes); err != nil {
@@ -1452,6 +1481,7 @@ func (w *DataWorker) reflinkSave(req DataRequest, res *DataResult) error {
 	}
 	if err := sp.Rename(partial, sp, req.Savepoint); err != nil {
 		_ = w.dropModes(sp, req.Savepoint)
+		_ = sp.RemoveAll(partial)
 		return err
 	}
 	res.Files, res.Size, res.Skipped, res.Exclude = c.stats.files, c.stats.size, c.stats.skipped, exclude
@@ -1825,6 +1855,9 @@ func (w *DataWorker) restoreInPlace(req DataRequest, root, devc, src *safefs.Dir
 	ip := &inPlace{w: w, req: req, devc: devc, copier: c}
 	defer func() {
 		if ip.entry != nil {
+			if len(ip.moved) > 0 {
+				_ = w.writeMeta(ip.entry, TrashMeta{V: 1, ID: ip.trashID, Time: req.Time, Reason: OpRestore, Paths: slices.Clone(ip.moved)})
+			}
 			ip.entry.Close()
 		}
 	}()
@@ -1866,6 +1899,11 @@ func (w *DataWorker) restoreInPlace(req DataRequest, root, devc, src *safefs.Dir
 			}
 		}
 		if err != nil {
+			return err
+		}
+	}
+	if ip.entry != nil && len(ip.moved) > 0 {
+		if err := w.writeMeta(ip.entry, TrashMeta{V: 1, ID: ip.trashID, Time: req.Time, Reason: OpRestore, Paths: slices.Clone(ip.moved)}); err != nil {
 			return err
 		}
 	}
@@ -2037,7 +2075,7 @@ func (ip *inPlace) displace(dst *safefs.Dir, name, rel string) error {
 		return err
 	}
 	ip.moved = append(ip.moved, rel)
-	return ip.w.writeMeta(ip.entry, TrashMeta{V: 1, ID: ip.trashID, Time: ip.req.Time, Reason: OpRestore, Paths: slices.Clone(ip.moved)})
+	return nil
 }
 
 // futimens sets a file's times through its descriptor with nanosecond

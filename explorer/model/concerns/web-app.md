@@ -229,7 +229,7 @@ The owner follows recent sessions of every machine from a phone or a browser: th
 
 **Data flow.** [[diagram:data-flow]] One store ([[file:web/app/store.js~export const state|state]] in `store.js`) holds what the hub said; every screen re-renders through `useStore` after any change, batched once per microtask. Three things feed it: snapshot reads, stream messages ([[file:web/app/store.js~export function applyChange|applyChange]]) and a session's detail reads ([[file:web/app/store.js~export async function loadDetail|loadDetail]]). Each session summary remembers the stream position it is current at, and a stream message or detail read older than that does not replace it ([[finding:D1-12]]); a snapshot keeps newer summaries too, with their positions.
 
-**The event stream** ([[file:web/app/stream.js~function open()|stream.js]]). One `EventSource` on `/api/stream`, naming up to 32 open sessions and the last change ID seen ([[internal/hub.Server.apiStream]]). Summaries, machines and requests arrive for everyone, events only for the named sessions. After an error the browser reconnects it by itself; when it closes for good, the app checks the login and reopens it with backoff from one second to a minute (when it gives up: [[flow:web-app-start]]). It reopens when the set of open sessions changes, and closes 30 seconds after the page is hidden.
+**The event stream** ([[file:web/app/stream.js~function open()|stream.js]]). One `EventSource` on `/api/stream` names up to 32 open sessions and the last change ID ([[internal/hub.Server.apiStream]]). Summaries, machines and requests arrive for all; events only for named sessions. On `CLOSED`, the app checks auth and retries with 1 s–60 s backoff while authenticated or offline (e.g. hub/proxy restart), stopping on 401/403/404. It reopens when followed sessions change and closes 30 s after hiding.
 
 **Resynchronising.** At three levels:
 
@@ -260,9 +260,9 @@ Paging back detaches the window from the live end: new events are counted ("N ne
 
 - **Text from a box.** Messages, prompts, questions and options, tool names and summaries, request texts, errors, session fields, file names, diffs and terminal output originate in boxes. The hub decodes events strictly with bounded UTF-8 text ([[internal/hub.cleanEvent]]) and cleans projects and changes, making their texts printable ([[internal/hub.cleanProjects]], [[internal/hub.cleanChanges]]). The app passes them to htm and Preact as values, which become text nodes and attribute values and are never parsed as HTML; links are built from `#/` and names. The policy would block an injected script anyway.
 - **Terminal output** goes to xterm.js as terminal data. In control mode xterm's replies to a program's queries go back as input, as in any terminal; in observe mode the app does not attach input.
-- **Prompt events** come from the box's hooks; one whose text the waiting prompt's begins with (a short one will do, even one of spaces only) settles it, pending entry included ([[doc:docs/dev/LEFTOVER.md#7]]).
-- **The hub serves the app's code**, so a compromised hub can make the page do whatever the login allows; this is why commands are not signed in the browser ([[concern:hub-commands-and-terminal]]).
-- **Data on the device.** Local storage keeps machines, session summaries (with the last message and question), requests and pending commands; nothing in the app clears it.
+- **Prompt events** from box hooks are noted beside waiting prompts by `settleOutbox`, never settling them or removing pending commands; only receipts settle prompts.
+- **The hub serves the app's code**, so a compromised hub can drive the page; commands are therefore not signed in the browser ([[concern:hub-commands-and-terminal]]).
+- **Data on the device.** Local storage caches machines, summaries, requests and pending commands; `checkAuth` clears it on 401/403/404 (no manual logout button).
 
 ## Decisions that are not obvious
 

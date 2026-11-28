@@ -583,6 +583,7 @@ func (p *Proxy) plain(ctx context.Context, c ClientConn, br *bufio.Reader, cw cl
 	expect := strings.EqualFold(req.Header.Get("Expect"), "100-continue")
 	req.Header.Del("Expect")
 	req.Close = false
+	req.Host = u.Host
 	req.URL.User = nil
 	req.RequestURI = ""
 	if expect {

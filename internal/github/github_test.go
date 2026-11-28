@@ -113,8 +113,8 @@ func TestParseAPIPath(t *testing.T) {
 			t.Errorf("%s: %v %q %v", s, r, rest, err)
 		}
 	}
-	_, _, q, err := ParseAPIPath("repos/acme/app/commits?per_page=5&sha=main")
-	if err != nil || q.Get("per_page") != "5" || q.Get("sha") != "main" {
+	_, _, q, err := ParseAPIPath("repos/acme/app/commits?per_page=5&sha=feature%2Ffoo&q=hello%20world")
+	if err != nil || q.Get("per_page") != "5" || q.Get("sha") != "feature/foo" || q.Get("q") != "hello world" {
 		t.Errorf("query: %v %v", q, err)
 	}
 	for _, s := range []string{
@@ -648,5 +648,58 @@ func TestHostToken(t *testing.T) {
 	none.On("gh").Exit(1)
 	if _, err := HostToken(context.Background(), st, "demo", none, web); !errors.Is(err, ErrNoHostToken) || !strings.Contains(err.Error(), "devc secret set demo github-token") {
 		t.Errorf("without a credential: %v", err)
+	}
+}
+
+func TestRedirectStripsAuthOnDifferentPort(t *testing.T) {
+	var gotAuth string
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer target.Close()
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/asset", http.StatusFound)
+	}))
+	defer api.Close()
+
+	c := NewClient(mustURL(t, api.URL), "ghp_secret_token_123456")
+	tp := target.Client().Transport.(*http.Transport).Clone()
+	tp.TLSClientConfig.RootCAs.AddCert(api.Certificate())
+	c.HTTP.Transport = tp
+
+	res, err := c.do(context.Background(), http.MethodGet, "/repos/acme/hello/actions/jobs/1/logs", nil, acceptJSON, nil, 1024, false)
+	if err != nil {
+		t.Fatalf("do: %v", err)
+	}
+	if res.Status != http.StatusOK || string(res.Body) != "ok" {
+		t.Fatalf("unexpected response: %d %q", res.Status, res.Body)
+	}
+	if gotAuth != "" {
+		t.Fatalf("Authorization header leaked across port redirect: %q", gotAuth)
+	}
+}
+
+func TestReadTailRingBuffer(t *testing.T) {
+	var src strings.Builder
+	for i := range 2000 {
+		fmt.Fprintf(&src, "line-%04d\n", i)
+	}
+	full := src.String()
+	for _, max := range []int64{10, 100, 1024, int64(len(full)), int64(len(full) + 10)} {
+		got, dropped, err := readTail(strings.NewReader(full), max)
+		if err != nil {
+			t.Fatalf("max=%d: %v", max, err)
+		}
+		wantDropped := int64(0)
+		want := full
+		if int64(len(full)) > max {
+			wantDropped = int64(len(full)) - max
+			want = full[wantDropped:]
+		}
+		if dropped != wantDropped || string(got) != want {
+			t.Fatalf("max=%d: dropped=%d want=%d, tail match=%v", max, dropped, wantDropped, string(got) == want)
+		}
 	}
 }
